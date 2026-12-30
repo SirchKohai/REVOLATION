@@ -283,3 +283,46 @@ fn azahar_keys_normalization_and_system_file_routing() {
     assert!(!keys_ready_in_text(TEXT));
     assert!(keys_ready_in_text(&format!("{TEXT}slot0x18KeyX=04040404040404040404040404040404\n")));
 }
+
+#[test]
+fn acnl_title_id_detection_covers_new_leaf_and_welcome_amiibo() {
+    let dir = temp("acnl_id");
+    // 1) .cxi (NCCH) Animal Crossing: New Leaf EUR
+    let mut cxi = plain_ncch(2);
+    let ac_eur: u64 = 0x0004_0000_0008_6400;
+    cxi[0x118..0x120].copy_from_slice(&ac_eur.to_le_bytes());
+    let cxi_path = dir.join("Village.cxi");
+    fs::write(&cxi_path, &cxi).unwrap();
+    assert_eq!(title_id(&cxi_path), Some(ac_eur));
+    assert!(is_acnl_title_id(ac_eur));
+
+    // 2) .cci (NCSD) Welcome amiibo EUR dans la partition 0
+    let mut ncsd_part = plain_ncch(2);
+    let wa_eur: u64 = 0x0004_0000_0019_8F00;
+    ncsd_part[0x118..0x120].copy_from_slice(&wa_eur.to_le_bytes());
+    let mut cci = vec![0u8; 0x4000];
+    cci[0x100..0x104].copy_from_slice(b"NCSD");
+    put32(&mut cci, 0x120, 0x20);
+    put32(&mut cci, 0x124, 0x30);
+    cci.extend_from_slice(&ncsd_part);
+    let cci_path = dir.join("Game.cci");
+    fs::write(&cci_path, cci).unwrap();
+    assert_eq!(title_id(&cci_path), Some(wa_eur));
+    assert!(is_acnl_title_id(wa_eur));
+
+    // 3) .cia Welcome amiibo USA
+    let wa_usa: u64 = 0x0004_0000_0019_8E00;
+    let cia_path = dir.join("WA.cia");
+    fs::write(&cia_path, cia(wa_usa, &[(0, &cxi)])).unwrap();
+    assert_eq!(title_id(&cia_path), Some(wa_usa));
+    assert!(is_acnl_title_id(wa_usa));
+
+    // 4) Un autre jeu ne déclenche pas l'Easter Egg
+    let other_path = dir.join("Other.cxi");
+    fs::write(&other_path, plain_ncch(2)).unwrap();
+    let other_id = title_id(&other_path).unwrap();
+    assert_eq!(other_id, PROGRAM);
+    assert!(!is_acnl_title_id(other_id));
+
+    fs::remove_dir_all(&dir).unwrap();
+}

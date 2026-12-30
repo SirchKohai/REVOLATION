@@ -1,8 +1,9 @@
-//! Nintendo Switch & Switch 2 via Eglantine (https://github.com/Eglantine-Community/Eglantine) :
-//! - Installation de jeux (.nsp, .xci, .nup, .nro), mises à jour et DLC (.nsp / .nca) dans la NAND d'Eglantine
-//! - Import, migration depuis Lichii (clés, firmware, NAND/saves) et synchronisation des clés / firmware Switch
+//! Nintendo Switch (Eden) & Switch 2 (Eglantine) :
+//! - Exécution Switch 1 via Eden (`cores/eden/`) et Switch 2 via Eglantine (`cores/eglantine/`)
+//! - Installation de jeux (.nsp, .xci, .nup, .nro), mises à jour et DLC (.nsp / .nca)
+//! - Import, migration depuis Lichii / Eglantine et synchronisation des clés / firmware Switch
 //! - Synchronisation des réglages REVOLATION vers `user/config/sdl2-config.ini`
-//! - Vérification et mise à jour automatique d'Eglantine depuis GitHub Releases (sans toucher aux données joueur)
+//! - Vérification et mise à jour automatique depuis Forgejo (Eden) et GitHub (Eglantine)
 
 use crate::config::{bios_dir, console_bios_dir, console_params_dir, console_roms_dir, cores_dir};
 use crate::n3ds::{Installed, Progress, CANCELLED};
@@ -18,19 +19,81 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-const RELEASES_LATEST_URL: &str = "https://api.github.com/repos/Eglantine-Community/Eglantine/releases/latest";
+const EDEN_RELEASES_LATEST_URL: &str = "https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest";
+const EGLANTINE_RELEASES_LATEST_URL: &str = "https://api.github.com/repos/Eglantine-Community/Eglantine/releases/latest";
 const CHUNK: usize = 1 << 20;
 
-pub fn eglantine_dir() -> PathBuf {
-    cores_dir().join("eglantine")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchEngine {
+    Eden,
+    Eglantine,
 }
 
-pub fn user_dir() -> PathBuf {
-    eglantine_dir().join("user")
-}
+impl SwitchEngine {
+    pub const ALL: [Self; 2] = [Self::Eden, Self::Eglantine];
 
-pub fn keys_dir() -> PathBuf {
-    user_dir().join("keys")
+    pub fn for_console(id: &str) -> Self {
+        if id == "switch2" {
+            Self::Eglantine
+        } else {
+            Self::Eden
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eden => "Eden",
+            Self::Eglantine => "Eglantine",
+        }
+    }
+
+    pub fn console_label(self) -> &'static str {
+        match self {
+            Self::Eden => "Switch",
+            Self::Eglantine => "Switch 2",
+        }
+    }
+
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Eden => "eden",
+            Self::Eglantine => "eglantine",
+        }
+    }
+
+    pub fn releases_url(self) -> &'static str {
+        match self {
+            Self::Eden => EDEN_RELEASES_LATEST_URL,
+            Self::Eglantine => EGLANTINE_RELEASES_LATEST_URL,
+        }
+    }
+
+    pub fn dir(self) -> PathBuf {
+        cores_dir().join(self.dir_name())
+    }
+
+    pub fn user_dir(self) -> PathBuf {
+        self.dir().join("user")
+    }
+
+    pub fn keys_dir(self) -> PathBuf {
+        self.user_dir().join("keys")
+    }
+
+    pub fn nand_registered_dir(self) -> PathBuf {
+        self.user_dir().join("nand/user/Contents/registered")
+    }
+
+    pub fn firmware_dir(self) -> PathBuf {
+        self.user_dir().join("nand/system/Contents/registered")
+    }
+
+    pub fn log_path(self) -> PathBuf {
+        self.user_dir().join(match self {
+            Self::Eden => "log/eden_log.txt",
+            Self::Eglantine => "log/eglantine_log.txt",
+        })
+    }
 }
 
 /// Dossier miroir dans `Parametres/Nintendo/Switch/eglantine/` pour conserver clés et firmware même en cas de réinstallation.
@@ -38,37 +101,47 @@ pub fn backup_params_dir() -> PathBuf {
     console_params_dir("switch").join("eglantine")
 }
 
-pub fn nand_registered_dir() -> PathBuf {
-    user_dir().join("nand/user/Contents/registered")
+pub fn installed_runner(engine: SwitchEngine) -> Option<PathBuf> {
+    let dir = engine.dir();
+    let candidates: &[&str] = match engine {
+        SwitchEngine::Eden => {
+            #[cfg(windows)]
+            { &["eden-cli.exe", "eden.exe"] }
+            #[cfg(not(windows))]
+            { &["eden-cli", "eden"] }
+        }
+        SwitchEngine::Eglantine => {
+            #[cfg(windows)]
+            { &["eden-cli.exe", "eglantine-cmd.exe", "eglantine.exe"] }
+            #[cfg(not(windows))]
+            { &["eden-cli", "eglantine-cmd", "eglantine"] }
+        }
+    };
+    candidates.iter().map(|name| dir.join(name)).find(|p| p.is_file())
 }
 
-pub fn firmware_dir() -> PathBuf {
-    user_dir().join("nand/system/Contents/registered")
-}
-
-pub fn installed_runner() -> Option<PathBuf> {
-    let dir = eglantine_dir();
-    #[cfg(windows)]
-    let candidates = ["eden-cli.exe", "eglantine-cmd.exe", "eglantine.exe"];
-    #[cfg(not(windows))]
-    let candidates = ["eden-cli", "eglantine-cmd", "eglantine"];
-    candidates.into_iter().map(|name| dir.join(name)).find(|p| p.is_file())
-}
-
-pub fn installed_version() -> String {
-    fs::read_to_string(eglantine_dir().join("version.txt"))
+pub fn installed_version(engine: SwitchEngine) -> String {
+    fs::read_to_string(engine.dir().join("version.txt"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
 
 pub fn keys_ready() -> bool {
     migrate_legacy_lichii_once();
-    keys_dir().join("prod.keys").is_file() || backup_params_dir().join("keys/prod.keys").is_file()
+    SwitchEngine::Eden.keys_dir().join("prod.keys").is_file()
+        || SwitchEngine::Eglantine.keys_dir().join("prod.keys").is_file()
+        || backup_params_dir().join("keys/prod.keys").is_file()
 }
 
-pub fn firmware_count() -> usize {
+pub fn title_keys_ready() -> bool {
+    SwitchEngine::Eden.keys_dir().join("title.keys").is_file()
+        || SwitchEngine::Eglantine.keys_dir().join("title.keys").is_file()
+        || backup_params_dir().join("keys/title.keys").is_file()
+}
+
+pub fn firmware_count(engine: SwitchEngine) -> usize {
     migrate_legacy_lichii_once();
-    [firmware_dir(), backup_params_dir().join("nand/system/Contents/registered")]
+    [engine.firmware_dir(), backup_params_dir().join("nand/system/Contents/registered")]
         .into_iter()
         .filter_map(|d| fs::read_dir(d).ok())
         .map(|rd| {
@@ -116,7 +189,27 @@ fn migrate_legacy_lichii_once() {
     ONCE.call_once(|| {
         let legacy_user = cores_dir().join("lichii/user");
         let legacy_bak = console_params_dir("switch").join("lichii");
-        migrate_legacy_lichii_into(&legacy_user, &legacy_bak, &user_dir(), &backup_params_dir());
+        migrate_legacy_lichii_into(&legacy_user, &legacy_bak, &SwitchEngine::Eglantine.user_dir(), &backup_params_dir());
+    });
+}
+
+fn migrate_switch1_to_eden_once() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let eden_dir = SwitchEngine::Eden.dir();
+        if !eden_dir.is_dir() {
+            return;
+        }
+        let egl_user = SwitchEngine::Eglantine.user_dir();
+        let eden_user = SwitchEngine::Eden.user_dir();
+        if egl_user.is_dir() {
+            for sub in ["keys", "nand/system/Contents/registered", "nand/user/save", "nand/user/Contents/registered", "sdmc", "load", "amiibo"] {
+                let s = egl_user.join(sub);
+                if s.is_dir() {
+                    copy_dir_missing(&s, &eden_user.join(sub));
+                }
+            }
+        }
     });
 }
 
@@ -146,16 +239,17 @@ fn copy_sync_pair(a: &Path, b: &Path) {
 }
 
 /// Synchronise `prod.keys`, `title.keys` et le firmware entre `Parametres/Nintendo/Switch/eglantine/`,
-/// les dossiers `bios/` dédiés et `cores/eglantine/user/`.
+/// les dossiers `bios/` dédiés, `cores/eden/user/` et `cores/eglantine/user/`.
 pub fn sync_system_files() {
     migrate_legacy_lichii_once();
+    migrate_switch1_to_eden_once();
+    for engine in SwitchEngine::ALL {
+        let u = engine.user_dir();
+        for rel in ["tas", "config", "nand/user/save", "nand/user/Contents/registered", "nand/system/Contents/registered", "sdmc", "cache/shader", "log", "keys"] {
+            let _ = fs::create_dir_all(u.join(rel));
+        }
+    }
     for d in [
-        user_dir().join("tas"),
-        user_dir().join("config"),
-        user_dir().join("nand/user/save"),
-        user_dir().join("sdmc"),
-        user_dir().join("cache/shader"),
-        user_dir().join("log"),
         console_bios_dir("switch").join("keys"),
         console_bios_dir("switch").join("firmware"),
         console_bios_dir("switch2").join("keys"),
@@ -163,12 +257,15 @@ pub fn sync_system_files() {
     ] {
         let _ = fs::create_dir_all(d);
     }
+
     let b_keys = backup_params_dir().join("keys");
-    let u_keys = keys_dir();
     let _ = fs::create_dir_all(&b_keys);
-    let _ = fs::create_dir_all(&u_keys);
-    for name in ["prod.keys", "title.keys", "title.keys_autogenerated"] {
-        copy_sync_pair(&b_keys.join(name), &u_keys.join(name));
+    for engine in SwitchEngine::ALL {
+        let u_keys = engine.keys_dir();
+        let _ = fs::create_dir_all(&u_keys);
+        for name in ["prod.keys", "title.keys", "title.keys_autogenerated"] {
+            copy_sync_pair(&b_keys.join(name), &u_keys.join(name));
+        }
     }
 
     // Récupère aussi les clés déposées manuellement dans `bios/` ou à la racine Switch / Switch 2.
@@ -187,16 +284,16 @@ pub fn sync_system_files() {
         for name in ["prod.keys", "title.keys", "title.keys_autogenerated"] {
             let candidate = src_dir.join(name);
             if candidate.is_file() {
-                copy_sync_pair(&candidate, &u_keys.join(name));
                 copy_sync_pair(&candidate, &b_keys.join(name));
+                for engine in SwitchEngine::ALL {
+                    copy_sync_pair(&b_keys.join(name), &engine.keys_dir().join(name));
+                }
             }
         }
     }
 
     let b_fw = backup_params_dir().join("nand/system/Contents/registered");
-    let u_fw = firmware_dir();
     let _ = fs::create_dir_all(&b_fw);
-    let _ = fs::create_dir_all(&u_fw);
     let sync_nca_dir = |src: &Path, dst: &Path| {
         let Ok(rd) = fs::read_dir(src) else { return };
         for ent in rd.flatten() {
@@ -211,8 +308,11 @@ pub fn sync_system_files() {
             }
         }
     };
-    sync_nca_dir(&b_fw, &u_fw);
-    sync_nca_dir(&u_fw, &b_fw);
+    for engine in SwitchEngine::ALL {
+        let u_fw = engine.firmware_dir();
+        let _ = fs::create_dir_all(&u_fw);
+        sync_nca_dir(&u_fw, &b_fw);
+    }
     for src_dir in [
         console_bios_dir("switch").join("firmware"),
         console_bios_dir("switch"),
@@ -222,18 +322,19 @@ pub fn sync_system_files() {
         console_params_dir("switch2"),
         console_params_dir("switch2").join("eglantine/nand/system/Contents/registered"),
     ] {
-        sync_nca_dir(&src_dir, &u_fw);
         sync_nca_dir(&src_dir, &b_fw);
     }
-
-    if !user_dir().join("config/sdl2-config.ini").is_file() {
-        sync_config_with_udp("french", true, "3", 80, None);
+    for engine in SwitchEngine::ALL {
+        sync_nca_dir(&b_fw, &engine.firmware_dir());
+        if engine.dir().is_dir() && !engine.user_dir().join("config/sdl2-config.ini").is_file() {
+            sync_config_with_udp(engine, "french", true, "3", 80, None);
+        }
     }
 }
 
-/// Dernière erreur critique enregistrée par Eglantine dans `user/log/eglantine_log.txt`.
-pub fn last_log_error() -> Option<String> {
-    let txt = fs::read_to_string(user_dir().join("log/eglantine_log.txt")).ok()?;
+/// Dernière erreur critique enregistrée dans le journal d'Eden ou d'Eglantine.
+pub fn last_log_error(engine: SwitchEngine) -> Option<String> {
+    let txt = fs::read_to_string(engine.log_path()).ok()?;
     for line in txt.lines().rev() {
         if let Some(idx) = line.find("<Critical>").or_else(|| line.find("<Error>")) {
             let msg = line[idx..].splitn(3, ':').nth(2).unwrap_or(&line[idx..]).trim();
@@ -249,9 +350,12 @@ pub fn import_key_file(src: &Path, target_name: &str) -> Result<(), String> {
     if !src.is_file() {
         return Err("Le fichier sélectionné n'existe pas.".into());
     }
-    let u_dst = keys_dir().join(target_name);
     let b_dst = backup_params_dir().join("keys").join(target_name);
-    for dst in [&u_dst, &b_dst] {
+    let mut destinations = vec![b_dst];
+    for engine in SwitchEngine::ALL {
+        destinations.push(engine.keys_dir().join(target_name));
+    }
+    for dst in &destinations {
         if let Some(par) = dst.parent() {
             fs::create_dir_all(par).map_err(|e| format!("Création dossier impossible : {e}"))?;
         }
@@ -263,8 +367,9 @@ pub fn import_key_file(src: &Path, target_name: &str) -> Result<(), String> {
 /// Importe un firmware Nintendo Switch depuis un dossier contenant des `.nca` ou une archive `.zip`.
 pub fn import_firmware(path: &Path) -> Result<usize, String> {
     let b_fw = backup_params_dir().join("nand/system/Contents/registered");
-    let u_fw = firmware_dir();
-    import_firmware_into(path, &u_fw, &b_fw)
+    let count = import_firmware_into(path, &SwitchEngine::Eden.firmware_dir(), &b_fw)?;
+    sync_system_files();
+    Ok(count)
 }
 
 fn import_firmware_into(path: &Path, u_fw: &Path, b_fw: &Path) -> Result<usize, String> {
@@ -345,50 +450,70 @@ fn eglantine_language_code(lang_id: &str) -> &'static str {
     }
 }
 
-pub fn sync_config_with_udp(language_id: &str, docked: bool, res_setup: &str, volume_pct: u8, udp_port: Option<u16>) {
-    let cfg_path = user_dir().join("config/sdl2-config.ini");
+pub fn sync_config_with_udp(engine: SwitchEngine, language_id: &str, docked: bool, res_setup: &str, volume_pct: u8, udp_port: Option<u16>) {
+    sync_config_with_options(engine, language_id, docked, res_setup, volume_pct, "", udp_port);
+}
+
+pub fn sync_config_with_options(
+    engine: SwitchEngine,
+    language_id: &str,
+    docked: bool,
+    res_setup: &str,
+    volume_pct: u8,
+    audio_device: &str,
+    udp_port: Option<u16>,
+) {
+    let cfg_path = engine.user_dir().join("config/sdl2-config.ini");
     if let Some(par) = cfg_path.parent() {
         let _ = fs::create_dir_all(par);
     }
     let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
     let vol_s = volume_pct.min(100).to_string();
-    let mut sections: Vec<(&str, Vec<(&str, String)>)> = vec![
-        (
-            "System",
-            vec![
-                ("language_index\\default", "false".into()),
-                ("language_index", eglantine_language_code(language_id).into()),
-                ("use_docked_mode\\default", "false".into()),
-                ("use_docked_mode", if docked { "1" } else { "0" }.into()),
-                ("fast_gpu_time\\default", "false".into()),
-                ("fast_gpu_time", "1".into()),
-            ],
-        ),
-        (
-            "Renderer",
-            vec![
-                ("backend\\default", "false".into()),
-                ("backend", "1".into()), // Vulkan
-                // NVN (VTX-HLE) pour Switch 2 (Eglantine bascule automatiquement en Emulated pour Switch 1).
+
+    let mut sys_kvs = vec![
+        ("language_index\\default", "false".into()),
+        ("language_index", eglantine_language_code(language_id).into()),
+        ("use_docked_mode\\default", "false".into()),
+        ("use_docked_mode", if docked { "1" } else { "0" }.into()),
+    ];
+    let mut rnd_kvs = vec![
+        ("backend\\default", "false".into()),
+        ("backend", "1".into()), // Vulkan
+        ("resolution_setup\\default", "false".into()),
+        ("resolution_setup", res_setup.into()),
+        ("fullscreen_mode\\default", "false".into()),
+        ("fullscreen_mode", "0".into()),
+        // Mailbox évite les blocages FIFO sur la fenêtre capturée tout en supprimant le tearing.
+        ("use_vsync\\default", "false".into()),
+        ("use_vsync", "1".into()),
+        ("use_asynchronous_gpu_emulation\\default", "false".into()),
+        ("use_asynchronous_gpu_emulation", "true".into()),
+        ("use_asynchronous_shaders\\default", "false".into()),
+        ("use_asynchronous_shaders", "true".into()),
+        ("use_disk_shader_cache\\default", "false".into()),
+        ("use_disk_shader_cache", "true".into()),
+        ("scaling_filter\\default", "false".into()),
+        ("scaling_filter", "5".into()), // ScaleForce
+        ("anti_aliasing\\default", "false".into()),
+        ("anti_aliasing", "0".into()),
+    ];
+
+    match engine {
+        SwitchEngine::Eden => {
+            rnd_kvs.push(("fast_gpu_time\\default", "false".into()));
+            rnd_kvs.push(("fast_gpu_time", "1".into()));
+        }
+        SwitchEngine::Eglantine => {
+            sys_kvs.push(("fast_gpu_time\\default", "false".into()));
+            sys_kvs.push(("fast_gpu_time", "1".into()));
+            // NVN (VTX-HLE) pour Switch 2.
+            rnd_kvs.extend([
                 ("graphics_path\\default", "false".into()),
                 ("graphics_path", "0".into()),
                 ("nx2_render_target\\default", "false".into()),
                 ("nx2_render_target", "0".into()),
-                ("resolution_setup\\default", "false".into()),
-                ("resolution_setup", res_setup.into()),
-                ("fullscreen_mode\\default", "false".into()),
-                ("fullscreen_mode", "0".into()),
-                // Mailbox évite les blocages FIFO sur la fenêtre capturée tout en supprimant le tearing.
-                ("use_vsync\\default", "false".into()),
-                ("use_vsync", "1".into()),
                 ("gpu_accuracy\\default", "false".into()),
                 ("gpu_accuracy", "0".into()),
-                ("use_asynchronous_gpu_emulation\\default", "false".into()),
-                ("use_asynchronous_gpu_emulation", "true".into()),
-                ("use_asynchronous_shaders\\default", "false".into()),
-                ("use_asynchronous_shaders", "true".into()),
-                ("use_disk_shader_cache\\default", "false".into()),
-                ("use_disk_shader_cache", "true".into()),
                 ("use_reactive_flushing\\default", "false".into()),
                 ("use_reactive_flushing", "false".into()),
                 ("astc_recompression\\default", "false".into()),
@@ -401,17 +526,30 @@ pub fn sync_config_with_udp(language_id: &str, docked: bool, res_setup: &str, vo
                 ("nvn_pipeline_library", "true".into()),
                 ("nvn_sync_diet\\default", "false".into()),
                 ("nvn_sync_diet", "true".into()),
-                ("scaling_filter\\default", "false".into()),
-                ("scaling_filter", "5".into()), // ScaleForce
-                ("anti_aliasing\\default", "false".into()),
-                ("anti_aliasing", "0".into()),
-            ],
-        ),
+            ]);
+        }
+    }
+
+    let mut sections: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("System", sys_kvs),
+        ("Renderer", rnd_kvs),
         (
             "Audio",
             vec![
                 ("volume\\default", "false".into()),
                 ("volume", vol_s),
+                (
+                    "output_device\\default",
+                    if audio_device.trim().is_empty() { "true" } else { "false" }.into(),
+                ),
+                (
+                    "output_device",
+                    if audio_device.trim().is_empty() {
+                        "auto".into()
+                    } else {
+                        audio_device.trim().to_string()
+                    },
+                ),
             ],
         ),
     ];
@@ -550,9 +688,14 @@ fn patch_ini(raw: &str, updates: &[(&str, &[(&str, &str)])]) -> String {
     out
 }
 
-pub fn spawn_embedded_process(rom: &Path) -> Result<Child, String> {
-    let runner = installed_runner().ok_or_else(|| {
-        "Moteur Eglantine absent. Ouvre Paramètres > Switch 2 > BIOS / Mises à jour pour télécharger Eglantine.".to_string()
+pub fn spawn_embedded_process(engine: SwitchEngine, rom: &Path) -> Result<Child, String> {
+    let runner = installed_runner(engine).ok_or_else(|| {
+        format!(
+            "Moteur {} absent. Ouvre Paramètres > {} > BIOS / Mises à jour pour télécharger {}.",
+            engine.label(),
+            engine.console_label(),
+            engine.label()
+        )
     })?;
     sync_system_files();
     if !keys_ready() {
@@ -564,15 +707,17 @@ pub fn spawn_embedded_process(rom: &Path) -> Result<Child, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    cmd.current_dir(eglantine_dir())
-        .env("EDEN_NX2_HIDE_WINDOW", "2")
+    cmd.current_dir(engine.dir())
         .env("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
         .arg("-g")
         .arg(rom)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    cmd.spawn().map_err(|e| format!("Démarrage d'Eglantine impossible : {e}"))
+    if engine == SwitchEngine::Eglantine {
+        cmd.env("EDEN_NX2_HIDE_WINDOW", "2");
+    }
+    cmd.spawn().map_err(|e| format!("Démarrage d'{} impossible : {e}", engine.label()))
 }
 
 // ============================================================================
@@ -804,9 +949,17 @@ fn append_ticket_key(tik: &[u8], titlekeks: &HashMap<u8, [u8; 16]>, title_keys_f
     }
 }
 
-/// Installe un jeu Switch/Switch 2 (.nsp, .xci, .nup, .nro), une MAJ ou un DLC (.nsp/.nca) dans Eglantine ou la bibliothèque.
+/// Installe un jeu Switch/Switch 2 (.nsp, .xci, .nup, .nro), une MAJ ou un DLC (.nsp/.nca) dans Eden/Eglantine ou la bibliothèque.
 pub fn install(src: &Path, target_console: &str, p: &Progress) -> Result<Installed, String> {
-    install_into(src, &console_roms_dir(target_console), &nand_registered_dir(), &keys_dir(), &backup_params_dir().join("keys"), p)
+    let engine = SwitchEngine::for_console(target_console);
+    install_into(
+        src,
+        &console_roms_dir(target_console),
+        &engine.nand_registered_dir(),
+        &engine.keys_dir(),
+        &backup_params_dir().join("keys"),
+        p,
+    )
 }
 
 fn install_into(
@@ -930,7 +1083,7 @@ impl Installer {
 }
 
 // ============================================================================
-//  Mise à jour automatique Eglantine depuis GitHub (`Eglantine-Community/Eglantine`)
+//  Mise à jour automatique Switch (Eden via git.eden-emu.dev) & Switch 2 (Eglantine via GitHub)
 // ============================================================================
 
 #[derive(Clone, Debug, PartialEq)]
@@ -954,15 +1107,15 @@ pub enum UpdateState {
     Failed(String),
 }
 
-pub fn check_update(repaint: impl Fn() + Send + 'static) -> Arc<Mutex<UpdateState>> {
+pub fn check_update(engine: SwitchEngine, repaint: impl Fn() + Send + 'static) -> Arc<Mutex<UpdateState>> {
     let state = Arc::new(Mutex::new(UpdateState::Checking));
     let shared = Arc::clone(&state);
     std::thread::spawn(move || {
-        let res = fetch_latest_release();
+        let res = fetch_latest_release(engine);
         *shared.lock().unwrap() = match res {
             Ok(info) => {
-                let cur = installed_version();
-                if installed_runner().is_some() && !cur.is_empty() && cur == info.tag {
+                let cur = installed_version(engine);
+                if installed_runner(engine).is_some() && !cur.is_empty() && cur == info.tag {
                     UpdateState::UpToDate(cur)
                 } else {
                     UpdateState::Available(info)
@@ -975,38 +1128,43 @@ pub fn check_update(repaint: impl Fn() + Send + 'static) -> Arc<Mutex<UpdateStat
     state
 }
 
-fn fetch_latest_release() -> Result<ReleaseInfo, String> {
-    let agent = crate::platform::https_agent(Duration::from_secs(12), Duration::from_secs(20))?;
-    let resp = agent
-        .get(RELEASES_LATEST_URL)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|_| "Impossible de joindre GitHub pour vérifier Eglantine.".to_string())?;
-    let v: Value = serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse GitHub invalide : {e}"))?;
+fn parse_release_json(engine: SwitchEngine, v: &Value) -> Result<ReleaseInfo, String> {
     let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
     let name = v["name"].as_str().unwrap_or(&tag).to_string();
     let mut zip_url = String::new();
+    let mut msvc_zip_url = String::new();
     let mut pgo_zip_url = String::new();
     let mut size = 0u64;
+    let mut msvc_size = 0u64;
     let mut pgo_size = 0u64;
     if let Some(assets) = v["assets"].as_array() {
         for a in assets {
             let aname = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
             let url = a["browser_download_url"].as_str().unwrap_or_default();
             let sz = a["size"].as_u64().unwrap_or(0);
-            if aname.contains("windows") && aname.ends_with(".zip") {
-                if aname.contains("pgo") {
+            if !aname.contains("windows") || !aname.ends_with(".zip") || aname.contains("arm64") || aname.contains("rog-ally") {
+                continue;
+            }
+            if aname.contains("pgo") {
+                if pgo_zip_url.is_empty() || aname.contains("amd64") {
                     pgo_zip_url = url.to_string();
                     pgo_size = sz;
-                } else {
-                    zip_url = url.to_string();
-                    size = sz;
                 }
+            } else if aname.contains("msvc") {
+                msvc_zip_url = url.to_string();
+                msvc_size = sz;
+            } else if zip_url.is_empty() || aname.contains("amd64") {
+                zip_url = url.to_string();
+                size = sz;
             }
         }
     }
+    if !msvc_zip_url.is_empty() {
+        zip_url = msvc_zip_url;
+        size = msvc_size;
+    }
     if zip_url.is_empty() && pgo_zip_url.is_empty() {
-        return Err("Aucune version Windows (.zip) trouvée dans la dernière release d'Eglantine.".into());
+        return Err(format!("Aucune version Windows (.zip) trouvée dans la dernière release d'{}.", engine.label()));
     }
     if zip_url.is_empty() {
         zip_url = pgo_zip_url.clone();
@@ -1015,11 +1173,28 @@ fn fetch_latest_release() -> Result<ReleaseInfo, String> {
     Ok(ReleaseInfo { tag, name, zip_url, pgo_zip_url, size, pgo_size })
 }
 
-pub fn install_update(url: String, tag: String, total_hint: u64, repaint: impl Fn() + Send + 'static) -> Arc<Mutex<UpdateState>> {
-    let state = Arc::new(Mutex::new(UpdateState::Downloading(0.0, "Téléchargement d'Eglantine…".into())));
+fn fetch_latest_release(engine: SwitchEngine) -> Result<ReleaseInfo, String> {
+    let agent = crate::platform::https_agent(Duration::from_secs(12), Duration::from_secs(20))?;
+    let resp = agent
+        .get(engine.releases_url())
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|_| format!("Impossible de contacter le serveur de mise à jour pour {}.", engine.label()))?;
+    let v: Value = serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Réponse de mise à jour invalide : {e}"))?;
+    parse_release_json(engine, &v)
+}
+
+pub fn install_update(
+    engine: SwitchEngine,
+    url: String,
+    tag: String,
+    total_hint: u64,
+    repaint: impl Fn() + Send + 'static,
+) -> Arc<Mutex<UpdateState>> {
+    let state = Arc::new(Mutex::new(UpdateState::Downloading(0.0, format!("Téléchargement d'{}…", engine.label()))));
     let shared = Arc::clone(&state);
     std::thread::spawn(move || {
-        let r = run_install_update(&url, &tag, total_hint, &|frac, msg| {
+        let r = run_install_update(engine, &url, &tag, total_hint, &|frac, msg| {
             *shared.lock().unwrap() = UpdateState::Downloading(frac, msg);
             repaint();
         });
@@ -1032,13 +1207,22 @@ pub fn install_update(url: String, tag: String, total_hint: u64, repaint: impl F
     state
 }
 
-fn run_install_update(url: &str, tag: &str, total_hint: u64, progress: &dyn Fn(f32, String)) -> Result<(), String> {
-    let dir = eglantine_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Création dossier Eglantine impossible : {e}"))?;
-    let zip_tmp = dir.join("eglantine_update.zip.part");
-    let agent = crate::platform::https_agent(Duration::from_secs(15), Duration::from_secs(45))?;
-    let resp = agent.get(url).call().map_err(|_| "Téléchargement d'Eglantine interrompu.".to_string())?;
-    let content_len = resp.header("Content-Length").and_then(|s| s.parse::<u64>().ok()).unwrap_or(total_hint).max(1);
+fn run_install_update(
+    engine: SwitchEngine,
+    url: &str,
+    tag: &str,
+    total_hint: u64,
+    progress: &dyn Fn(f32, String),
+) -> Result<(), String> {
+    let dir = engine.dir();
+    let label = engine.label();
+    fs::create_dir_all(&dir).map_err(|e| format!("Création dossier {label} impossible : {e}"))?;
+    let zip_tmp = dir.join(format!("{}_update.zip.part", engine.dir_name()));
+    let agent = crate::platform::https_agent(Duration::from_secs(15), Duration::from_secs(60))?;
+    let resp = agent.get(url).call().map_err(|_| format!("Téléchargement d'{label} interrompu."))?;
+    let header_len = resp.header("Content-Length").and_then(|s| s.parse::<u64>().ok());
+    let has_len = total_hint > 0 || header_len.is_some();
+    let content_len = header_len.unwrap_or(total_hint).max(1);
     let mut reader = resp.into_reader();
     {
         let mut out = BufWriter::with_capacity(CHUNK, File::create(&zip_tmp).map_err(|e| e.to_string())?);
@@ -1051,22 +1235,27 @@ fn run_install_update(url: &str, tag: &str, total_hint: u64, progress: &dyn Fn(f
             }
             out.write_all(&buf[..n]).map_err(|e| format!("Écriture disque impossible : {e}"))?;
             done += n as u64;
-            progress((done as f32 / content_len as f32).min(0.95), format!("Téléchargement d'Eglantine ({} Mo)…", done >> 20));
+            let frac = if has_len {
+                (done as f32 / content_len as f32).min(0.95)
+            } else {
+                0.5
+            };
+            progress(frac, format!("Téléchargement d'{label} ({} Mo)…", done >> 20));
         }
         out.flush().map_err(|e| e.to_string())?;
     }
     progress(0.96, "Extraction et préservation des sauvegardes…".into());
-    extract_update_zip(&zip_tmp, &dir, tag)?;
+    extract_update_zip(&zip_tmp, &dir, tag, label)?;
     let _ = fs::remove_file(&zip_tmp);
     sync_system_files();
-    progress(1.0, format!("Eglantine {tag} prêt !"));
+    progress(1.0, format!("{label} {tag} prêt !"));
     Ok(())
 }
 
-/// Extrait une archive Eglantine dans `dest` en préservant `user/` et un fichier `nx2_switches.txt` déjà présent.
-fn extract_update_zip(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), String> {
+/// Extrait une archive Eden / Eglantine dans `dest` en préservant `user/` et un fichier `nx2_switches.txt` déjà présent.
+fn extract_update_zip(zip_path: &Path, dest: &Path, tag: &str, label: &str) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(File::open(zip_path).map_err(|e| e.to_string())?)
-        .map_err(|_| "Archive Eglantine téléchargée invalide.".to_string())?;
+        .map_err(|_| format!("Archive {label} téléchargée invalide."))?;
     let mut top_roots: HashSet<String> = HashSet::new();
     for i in 0..zip.len() {
         if let Ok(ent) = zip.by_index(i) {
@@ -1111,7 +1300,7 @@ fn extract_update_zip(zip_path: &Path, dest: &Path, tag: &str) -> Result<(), Str
         if let Some(par) = out_path.parent() {
             fs::create_dir_all(par).map_err(|e| e.to_string())?;
         }
-        let mut out = File::create(&out_path).map_err(|e| format!("Mise à jour impossible (ferme Eglantine s'il tourne) : {e}"))?;
+        let mut out = File::create(&out_path).map_err(|e| format!("Mise à jour impossible (ferme {label} s'il tourne) : {e}"))?;
         std::io::copy(&mut ent, &mut out).map_err(|e| format!("Extraction impossible : {e}"))?;
     }
     fs::write(dest.join("version.txt"), tag).map_err(|e| e.to_string())?;
@@ -1229,12 +1418,36 @@ mod tests {
             z.write_all(b"OVERWRITE").unwrap();
             z.finish().unwrap();
         }
-        extract_update_zip(&zpath, &egl, "v1.2.1").unwrap();
+        extract_update_zip(&zpath, &egl, "v1.2.1", "Eglantine").unwrap();
         assert_eq!(fs::read_to_string(egl.join("eden-cli.exe")).unwrap(), "NEW_EXE");
         assert_eq!(fs::read_to_string(egl.join("version.txt")).unwrap(), "v1.2.1");
         assert_eq!(fs::read_to_string(egl.join("user/keys/prod.keys")).unwrap(), "KEEP_ME");
         assert_eq!(fs::read_to_string(egl.join("nx2_switches.txt")).unwrap(), "CUSTOM_SWITCH=1");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn switch1_routes_to_eden_and_parses_windows_amd64_releases() {
+        assert_eq!(SwitchEngine::for_console("switch"), SwitchEngine::Eden);
+        assert_eq!(SwitchEngine::for_console("switch2"), SwitchEngine::Eglantine);
+        assert!(SwitchEngine::Eden.log_path().ends_with("eden_log.txt"));
+        assert!(SwitchEngine::Eglantine.log_path().ends_with("eglantine_log.txt"));
+
+        let v: Value = serde_json::json!({
+            "tag_name": "v0.2.1",
+            "name": "Eden v0.2.1",
+            "assets": [
+                {"name": "Eden-Windows-v0.2.1-arm64-clang-pgo.zip", "size": 0, "browser_download_url": "https://example.invalid/arm64-pgo.zip"},
+                {"name": "Eden-Windows-v0.2.1-rog-ally-clang-pgo.zip", "size": 0, "browser_download_url": "https://example.invalid/rog-pgo.zip"},
+                {"name": "Eden-Windows-v0.2.1-amd64-clang-pgo.zip", "size": 36943177, "browser_download_url": "https://stable.eden-emu.dev/v0.2.1/Eden-Windows-v0.2.1-amd64-clang-pgo.zip"},
+                {"name": "Eden-Windows-v0.2.1-amd64-gcc-standard.zip", "size": 0, "browser_download_url": "https://stable.eden-emu.dev/v0.2.1/Eden-Windows-v0.2.1-amd64-gcc-standard.zip"},
+                {"name": "Eden-Windows-v0.2.1-amd64-msvc-standard.zip", "size": 31319001, "browser_download_url": "https://stable.eden-emu.dev/v0.2.1/Eden-Windows-v0.2.1-amd64-msvc-standard.zip"}
+            ]
+        });
+        let info = parse_release_json(SwitchEngine::Eden, &v).expect("valid Eden release");
+        assert_eq!(info.tag, "v0.2.1");
+        assert!(info.pgo_zip_url.ends_with("amd64-clang-pgo.zip"));
+        assert!(info.zip_url.ends_with("amd64-msvc-standard.zip"));
     }
 
     #[test]

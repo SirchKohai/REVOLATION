@@ -13,6 +13,7 @@ pub(super) enum Quick {
     Speed,
     Aspect,
     Screens,
+    Resolution,
     Filter,
     Lossless,
     Palette,
@@ -64,6 +65,9 @@ impl RevolationNativeApp {
         if self.screens_option().is_some() {
             v.push(Quick::Screens);
         }
+        if self.resolution_option().is_some() {
+            v.push(Quick::Resolution);
+        }
         v.push(Quick::Filter);
         if self.active_play_console == ConsoleCategory::GameBoy {
             v.push(Quick::Palette);
@@ -82,6 +86,29 @@ impl RevolationNativeApp {
             _ => return None,
         };
         self.settings.options_of(self.active_play_console.id()).iter().find(|o| o.key == key)
+    }
+
+    fn resolution_option(&self) -> Option<&'static core_options::CoreOption> {
+        const KEYS: &[&str] = &[
+            "dolphin_efb_scale",
+            "pcsx2_upscale_multiplier",
+            "beetle_psx_internal_resolution",
+            "citra_resolution_factor",
+            "melonds_opengl_resolution",
+            "ppsspp_internal_resolution",
+            "vita3k_resolution_multiplier",
+            "reicast_internal_resolution",
+            "mupen64plus-43screensize",
+            "xemu_surface_scale",
+            "rpcs3_resolution_scale",
+            "shadps4_game_resolution",
+            "xenia_draw_resolution_scale",
+            "revo_switch_res",
+        ];
+        self.settings
+            .options_of(self.active_play_console.id())
+            .iter()
+            .find(|o| KEYS.contains(&o.key))
     }
 
     pub(super) fn run_quick(&mut self, q: Quick) {
@@ -106,6 +133,20 @@ impl RevolationNativeApp {
                     self.settings.set_core_option(cid, o.key, value);
                     for (k, v) in core_options::engine_options(o.key, value) {
                         crate::core::libretro::set_core_option(k, &v);
+                    }
+                }
+            }
+            Quick::Resolution => {
+                if let Some(o) = self.resolution_option() {
+                    let value = next_of(o.choices, &self.settings.core_option(cid, o));
+                    self.settings.set_core_option(cid, o.key, value);
+                    let lbl = label_of(o.choices, value);
+                    if o.restart {
+                        self.toast(format!("Résolution interne : {lbl} (au prochain lancement)"), accent2());
+                    } else {
+                        for (k, v) in core_options::engine_options(o.key, value) {
+                            crate::core::libretro::set_core_option(k, &v);
+                        }
                     }
                 }
             }
@@ -373,6 +414,8 @@ impl RevolationNativeApp {
 
         let v = self.settings.video(self.active_play_console.id());
         let screens = self.screens_option().map_or("", |o| label_of(o.choices, &self.settings.core_option(self.active_play_console.id(), o)));
+        let res_opt = self.resolution_option();
+        let res_lbl = res_opt.map_or("", |o| label_of(o.choices, &self.settings.core_option(self.active_play_console.id(), o)));
         let palette = DMG_PALETTES.iter().find(|p| p.id == v.palette).unwrap_or(&DMG_PALETTES[0]).name;
         ui.spacing_mut().item_spacing.y = 6.0;
         for q in items {
@@ -380,6 +423,10 @@ impl RevolationNativeApp {
                 Quick::Speed => ("Vitesse", format!("x{}", SPEED_MODES[self.speed_idx])),
                 Quick::Aspect => ("Format de l'image", label_of(ASPECT_RATIOS, &v.aspect_ratio).to_string()),
                 Quick::Screens => ("Disposition des écrans", screens.to_string()),
+                Quick::Resolution => (
+                    if res_opt.is_some_and(|o| o.restart) { "Résolution interne (relancer)" } else { "Résolution interne" },
+                    res_lbl.to_string(),
+                ),
                 Quick::Filter => ("Filtre", label_of(VIDEO_FILTERS, &v.video_filter).to_string()),
                 Quick::Lossless => (
                     "Lossless Scaling",

@@ -157,7 +157,7 @@ impl RevolationNativeApp {
             }
             "state" => {
                 let line = format!(
-                    "{arg}: vue={} pause={} menu={} param={} section={} remap={:?} plein={} link={:?} fps={:.0} images={} moteur={:?} manette={:?}",
+                    "{arg}: vue={} pause={} menu={} param={} section={} remap={:?} plein={} link={:?} fps={:.0} images={} moteur={:?} audio={:?} manette={:?}",
                     self.view as u8,
                     self.paused,
                     self.drawer_open,
@@ -168,7 +168,8 @@ impl RevolationNativeApp {
                     self.link_mgr.snapshot(),
                     self.measured_fps,
                     self.core.as_ref().map_or(0, |c| c.frames_executed),
-                    self.core.as_ref().map(|c| (c.fps, c.run_ms, c.last_frame_ms, c.gpu_frame.is_some(), self.dt_avg * 1000.0)),
+                    self.core.as_ref().map(|c| (c.fps, c.sample_rate, c.run_ms, c.last_frame_ms, c.gpu_frame.is_some(), self.dt_avg * 1000.0)),
+                    self.audio.diag_summary(),
                     (self.gamepad_connected, &self.pad_pressed, self.pad_sticks, ctx.input(|i| i.viewport().focused), ctx.screen_rect().size(), ctx.pixels_per_point()),
                 );
                 use std::io::Write;

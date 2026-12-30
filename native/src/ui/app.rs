@@ -433,6 +433,30 @@ impl ConsoleCategory {
         }
     }
 
+    /// Proportions naturelles (largeur / hauteur) des jaquettes de cette console.
+    fn cover_aspect(self) -> f32 {
+        match self {
+            ConsoleCategory::Switch | ConsoleCategory::Switch2 => 0.64,
+            ConsoleCategory::Psp => 0.60,
+            ConsoleCategory::Ps2
+            | ConsoleCategory::GameCube
+            | ConsoleCategory::Wii
+            | ConsoleCategory::Xbox
+            | ConsoleCategory::Xbox360
+            | ConsoleCategory::Ps3
+            | ConsoleCategory::Ps4
+            | ConsoleCategory::PsVita
+            | ConsoleCategory::Nes
+            | ConsoleCategory::MasterSystem
+            | ConsoleCategory::MegaDrive
+            | ConsoleCategory::MegaCd
+            | ConsoleCategory::Sega32x
+            | ConsoleCategory::VirtualBoy => 0.71,
+            ConsoleCategory::N64 | ConsoleCategory::Snes => 1.38,
+            _ => 1.0,
+        }
+    }
+
     fn from_extension(ext: &str, fallback: ConsoleCategory) -> Option<ConsoleCategory> {
         match ext.to_ascii_lowercase().as_str() {
             "gb" => Some(ConsoleCategory::GameBoy),
@@ -1010,6 +1034,7 @@ const SPEED_MODES: &[u32] = &[1, 2, 4, 8];
 pub struct RevolationNativeApp {
     settings: AppSettings,
     audio: NativeAudioEngine,
+    audio_devices: Vec<String>,
     bgm: MenuBgmPlayer,
     last_hover_id: Option<egui::Id>,
     frame_hover_id: Option<egui::Id>,
@@ -1026,8 +1051,8 @@ pub struct RevolationNativeApp {
     installer: Option<n3ds::Installer>,
     /// Installation de jeux / MAJ / DLC Switch & Switch 2 en cours.
     switch_installer: Option<(ConsoleCategory, crate::eglantine::Installer)>,
-    /// État de la recherche ou du téléchargement de mise à jour Eglantine.
-    eglantine_update: Option<std::sync::Arc<std::sync::Mutex<crate::eglantine::UpdateState>>>,
+    /// État de la recherche ou du téléchargement de mise à jour Switch / Switch 2 (Eden / Eglantine).
+    eglantine_update: Option<(crate::eglantine::SwitchEngine, std::sync::Arc<std::sync::Mutex<crate::eglantine::UpdateState>>)>,
     eglantine_use_pgo: bool,
     /// Vérification et téléchargement des mises à jour REVOLATION sur GitHub.
     app_update: Option<std::sync::Arc<std::sync::Mutex<crate::updater::AppUpdateState>>>,
@@ -1134,7 +1159,7 @@ pub struct RevolationNativeApp {
     monitor_hz_at: Instant,
     turbo_pacing_active: bool,
     next_turbo_present: Instant,
-    next_turbo_audio: Instant,
+    turbo_audio_gap: bool,
 
     // UI states
     link_joining: bool,
@@ -1180,13 +1205,15 @@ impl RevolationNativeApp {
         ALL_CONSOLES.iter().for_each(|&c| Self::sync_bios_folder_static(c));
         let settings = AppSettings::load();
         let lossless_install = crate::lossless::detect(&settings.lossless_path);
-        let audio = NativeAudioEngine::new(settings.volume, settings.muted);
-        let bgm = MenuBgmPlayer::new(
+        let audio = NativeAudioEngine::new_with_device(settings.volume, settings.muted, &settings.audio_output_device);
+        let audio_devices = NativeAudioEngine::list_output_devices();
+        let bgm = MenuBgmPlayer::new_with_device(
             settings.bgm_enabled && !settings.muted,
             settings.bgm_volume,
             settings.bgm_track.clone(),
             settings.ui_sfx_enabled && !settings.muted,
             settings.ui_sfx_volume,
+            settings.audio_output_device.clone(),
         );
         let achievements = RetroAchievementsManager::new();
         let link_mgr = LinkCableManager::new();
@@ -1238,6 +1265,7 @@ impl RevolationNativeApp {
         let mut app = Self {
             settings,
             audio,
+            audio_devices,
             bgm,
             last_hover_id: None,
             frame_hover_id: None,
@@ -1344,7 +1372,7 @@ impl RevolationNativeApp {
             monitor_hz_at: Instant::now() - Duration::from_secs(10),
             turbo_pacing_active: false,
             next_turbo_present: Instant::now(),
-            next_turbo_audio: Instant::now(),
+            turbo_audio_gap: false,
             link_joining: false,
             link_port: None,
             link_code_input: String::new(),
@@ -1733,7 +1761,7 @@ impl RevolationNativeApp {
             PickFor::Bios(cat, spec) => self.import_bios_spec(cat, spec, &first),
             PickFor::BiosMulti(cat) => self.import_bios_multi(cat, &files),
             PickFor::SwitchKey(target) => match crate::eglantine::import_key_file(&first, target) {
-                Ok(()) => self.toast(format!("Clé {} importée dans Eglantine.", target), ACCENT_OK),
+                Ok(()) => self.toast(format!("Clé {} importée (Switch / Switch 2).", target), ACCENT_OK),
                 Err(e) => self.toast(e, ACCENT_RED),
             },
             PickFor::SwitchFirmwareZip => match crate::eglantine::import_firmware(&first) {
@@ -1881,7 +1909,7 @@ impl RevolationNativeApp {
 
     fn resolve_core_dll_for(&self, cat: ConsoleCategory) -> Option<PathBuf> {
         if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
-            return crate::eglantine::installed_runner();
+            return crate::eglantine::installed_runner(crate::eglantine::SwitchEngine::for_console(cat.id()));
         }
         let wanted = self.settings.engine_for(cat.id());
         std::iter::once(wanted)
@@ -2104,15 +2132,16 @@ impl RevolationNativeApp {
     }
 
     fn poll_eglantine_update(&mut self, ctx: &egui::Context) {
-        let Some(ref state_arc) = self.eglantine_update else { return };
+        let Some((engine, ref state_arc)) = self.eglantine_update else { return };
+        let engine = engine;
         let state = state_arc.lock().unwrap().clone();
         match state {
             crate::eglantine::UpdateState::Checking | crate::eglantine::UpdateState::Downloading(..) => {
                 ctx.request_repaint_after(Duration::from_millis(120));
             }
             crate::eglantine::UpdateState::Done(tag) => {
-                self.toast(format!("Eglantine mis à jour vers {tag} !"), ACCENT_OK);
-                self.eglantine_update = Some(std::sync::Arc::new(std::sync::Mutex::new(crate::eglantine::UpdateState::UpToDate(tag))));
+                self.toast(format!("{} mis à jour vers {tag} !", engine.label()), ACCENT_OK);
+                self.eglantine_update = Some((engine, std::sync::Arc::new(std::sync::Mutex::new(crate::eglantine::UpdateState::UpToDate(tag)))));
             }
             crate::eglantine::UpdateState::Failed(err) => {
                 self.toast(err, ACCENT_RED);
@@ -2280,6 +2309,7 @@ impl RevolationNativeApp {
         let cat = self.detect_console_for_rom(rom_path);
         #[cfg(not(target_os = "android"))]
         if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
+            let engine = crate::eglantine::SwitchEngine::for_console(cat.id());
             let opts = self.settings.options_of(cat.id());
             let opt_val = |k: &str, default: &str| -> String {
                 opts.iter()
@@ -2305,12 +2335,14 @@ impl RevolationNativeApp {
                 ctx.request_repaint_after(Duration::from_nanos(1));
             };
             match crate::eglantine_host::Session::launch(
+                engine,
                 rom_path,
                 self.settings.language_for(cat.id()),
                 docked,
                 &res_setup,
                 self.settings.muted,
                 self.settings.volume,
+                &self.settings.audio_output_device,
                 repaint,
             ) {
                 Ok(session) => {
@@ -2339,7 +2371,7 @@ impl RevolationNativeApp {
                     self.game_launch_intro = None;
                     self.view = ScreenView::Library;
                     self.bgm.set_in_game(false);
-                    if e.contains("prod.keys") || e.contains("Eglantine absent") {
+                    if e.contains("prod.keys") || e.contains("absent") {
                         self.open_settings(Some(cat), SettingsSection::Bios);
                     }
                     self.toast(e, ACCENT_RED);
@@ -2431,6 +2463,7 @@ impl RevolationNativeApp {
                     &self.settings.ra_token,
                     &self.settings.ra_api_key,
                 );
+                self.maybe_trigger_acnl_easter_egg(cat, rom_path);
 
                 let p_str = rom_path.to_string_lossy().to_string();
                 self.settings.recent_roms.retain(|x| x != &p_str);
@@ -3027,6 +3060,7 @@ impl RevolationNativeApp {
             }
             if let Some((ok, code)) = exited {
                 let console = self.active_play_console;
+                let engine = crate::eglantine::SwitchEngine::for_console(console.id());
                 self.eglantine_session = None;
                 self.eglantine_title.clear();
                 self.frame_tex = None;
@@ -3037,17 +3071,20 @@ impl RevolationNativeApp {
                 if !ok {
                     if code == Some(-1073741515) {
                         self.toast(
-                            "Il manque Visual C++ Runtime (lance cores/eglantine/vc_redist.x64.exe).",
+                            format!("Il manque Visual C++ Runtime (x64) pour lancer {}.", engine.label()),
                             ACCENT_RED,
                         );
-                    } else if let Some(err) = crate::eglantine::last_log_error() {
+                    } else if let Some(err) = crate::eglantine::last_log_error(engine) {
                         let low = err.to_ascii_lowercase();
                         if low.contains("key") || low.contains("decrypt") || low.contains("firmware") {
                             self.open_settings(Some(console), SettingsSection::Bios);
                         }
-                        self.toast(format!("Eglantine s'est arrêté : {err}"), ACCENT_RED);
+                        self.toast(format!("{} s'est arrêté : {err}", engine.label()), ACCENT_RED);
                     } else {
-                        self.toast("Eglantine s'est fermé. Vérifie tes clés (prod.keys), le firmware ou ton pilote Vulkan.", ACCENT_RED);
+                        self.toast(
+                            format!("{} s'est fermé. Vérifie tes clés (prod.keys), le firmware ou ton pilote Vulkan.", engine.label()),
+                            ACCENT_RED,
+                        );
                     }
                 }
                 return;
@@ -3118,7 +3155,7 @@ impl RevolationNativeApp {
             self.frame_accum_secs = 0.0;
             let now = Instant::now();
             self.next_turbo_present = now;
-            self.next_turbo_audio = now;
+            self.turbo_audio_gap = false;
             self.last_tick_time = now;
         }
 
@@ -3162,13 +3199,6 @@ impl RevolationNativeApp {
                     if self.frame_accum_secs > emul_dt * 4.0 {
                         self.frame_accum_secs = 0.0;
                     }
-                    let now = Instant::now();
-                    let audio_due = now >= self.next_turbo_audio;
-                    if audio_due {
-                        let a_step = Duration::from_secs_f64(target_dt);
-                        let floor = now.checked_sub(Duration::from_millis(5)).unwrap_or(now);
-                        self.next_turbo_audio = (self.next_turbo_audio + a_step).max(floor);
-                    }
                     let mut wram_check = Vec::new();
                     let mut sram_check = Vec::new();
                     if let Some(core) = self.core.as_mut() {
@@ -3176,13 +3206,18 @@ impl RevolationNativeApp {
                         core.smooth = video.video_filter == "smooth";
                         for i in 0..steps {
                             let is_last = i + 1 == steps;
-                            let rec_rw = is_last && audio_due && video.rewind_enabled;
+                            let rec_rw = is_last && video.rewind_enabled;
                             let Some(pcm) = core.step_frame(is_last, rec_rw) else {
                                 break;
                             };
                             let sr = core.sample_rate;
-                            if is_last && audio_due && !pcm.is_empty() {
-                                self.audio.push_i16_stereo(&pcm, sr);
+                            if !pcm.is_empty() {
+                                if self.audio.buffered_ms() < 85 {
+                                    self.audio.push_i16_stereo_seam(&pcm, sr, self.turbo_audio_gap);
+                                    self.turbo_audio_gap = false;
+                                } else {
+                                    self.turbo_audio_gap = true;
+                                }
                             }
                         }
                         if eval_ra {
@@ -3199,23 +3234,21 @@ impl RevolationNativeApp {
             } else {
                 // Mode Infini : exécution et affichage sans plafond FPS ni attente VSync.
                 self.last_tick_time = Instant::now();
-                let now = Instant::now();
-                let audio_due = now >= self.next_turbo_audio;
-                if audio_due {
-                    let a_step = Duration::from_secs_f64(target_dt);
-                    let floor = now.checked_sub(Duration::from_millis(5)).unwrap_or(now);
-                    self.next_turbo_audio = (self.next_turbo_audio + a_step).max(floor);
-                }
                 let mut wram_check = Vec::new();
                 let mut sram_check = Vec::new();
                 if let Some(core) = self.core.as_mut() {
                     core.set_pad(pad);
                     core.smooth = video.video_filter == "smooth";
-                    let rec_rw = audio_due && video.rewind_enabled;
+                    let rec_rw = video.rewind_enabled;
                     if let Some(pcm) = core.step_frame(true, rec_rw) {
                         let sr = core.sample_rate;
-                        if audio_due && !pcm.is_empty() {
-                            self.audio.push_i16_stereo(&pcm, sr);
+                        if !pcm.is_empty() {
+                            if self.audio.buffered_ms() < 85 {
+                                self.audio.push_i16_stereo_seam(&pcm, sr, self.turbo_audio_gap);
+                                self.turbo_audio_gap = false;
+                            } else {
+                                self.turbo_audio_gap = true;
+                            }
                         }
                         ran_any = true;
                     }
@@ -4164,10 +4197,13 @@ impl RevolationNativeApp {
         }
 
         if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
+            let engine = crate::eglantine::SwitchEngine::for_console(cat.id());
             let keys_ok = crate::eglantine::keys_ready();
-            let title_keys_ok = crate::eglantine::keys_dir().join("title.keys").is_file();
-            let fw_count = crate::eglantine::firmware_count();
-            let installed_ver = crate::eglantine::installed_version();
+            let title_keys_ok = crate::eglantine::title_keys_ready();
+            let fw_count = crate::eglantine::firmware_count(engine);
+            let installed_ver = crate::eglantine::installed_version(engine);
+            let engine_upper = engine.label().to_ascii_uppercase();
+            let console_upper = engine.console_label().to_ascii_uppercase();
 
             egui::Frame::none()
                 .fill(BG_CARD)
@@ -4175,7 +4211,12 @@ impl RevolationNativeApp {
                 .rounding(Rounding::same(12.0))
                 .inner_margin(10.0)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("EGLANTINE (SWITCH & SWITCH 2) - CLÉS & FIRMWARE").size(11.5).strong().color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(format!("{engine_upper} ({console_upper}) - CLÉS & FIRMWARE"))
+                            .size(11.5)
+                            .strong()
+                            .color(TEXT_MUTED),
+                    );
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         let pk_lbl = if keys_ok { "prod.keys : prêt" } else { "+ Importer prod.keys" };
@@ -4228,36 +4269,48 @@ impl RevolationNativeApp {
                 .rounding(Rounding::same(12.0))
                 .inner_margin(10.0)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("MISE À JOUR AUTOMATIQUE EGLANTINE (GITHUB)").size(11.5).strong().color(TEXT_MUTED));
+                    let src_host = if engine == crate::eglantine::SwitchEngine::Eden { "EDEN-EMU" } else { "GITHUB" };
+                    ui.label(
+                        RichText::new(format!("MISE À JOUR AUTOMATIQUE {engine_upper} ({src_host})"))
+                            .size(11.5)
+                            .strong()
+                            .color(TEXT_MUTED),
+                    );
                     ui.add_space(6.0);
-                    let ver_label = if crate::eglantine::installed_runner().is_some() {
+                    let ver_label = if crate::eglantine::installed_runner(engine).is_some() {
                         if installed_ver.is_empty() { "installé (version inconnue)".to_string() } else { installed_ver.clone() }
                     } else {
                         "non installé".to_string()
                     };
+                    let preserved = if engine == crate::eglantine::SwitchEngine::Eden {
+                        "tes clés, sauvegardes et firmware sont préservés"
+                    } else {
+                        "tes clés, sauvegardes, firmware et nx2_switches.txt sont préservés"
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "Version locale : {} (tes clés, sauvegardes, firmware et nx2_switches.txt sont préservés)",
-                            ver_label
-                        ))
-                        .size(11.5)
-                        .color(TEXT_MAIN),
+                        RichText::new(format!("Version locale : {} ({preserved})", ver_label))
+                            .size(11.5)
+                            .color(TEXT_MAIN),
                     );
                     ui.add_space(6.0);
 
                     let cur_state = self
                         .eglantine_update
                         .as_ref()
-                        .map(|s| s.lock().unwrap().clone())
+                        .filter(|(e, _)| *e == engine)
+                        .map(|(_, s)| s.lock().unwrap().clone())
                         .unwrap_or(crate::eglantine::UpdateState::Idle);
-                    let busy = matches!(cur_state, crate::eglantine::UpdateState::Checking | crate::eglantine::UpdateState::Downloading(..));
+                    let busy = self
+                        .eglantine_update
+                        .as_ref()
+                        .is_some_and(|(_, s)| matches!(*s.lock().unwrap(), crate::eglantine::UpdateState::Checking | crate::eglantine::UpdateState::Downloading(..)));
 
                     ui.horizontal_wrapped(|ui| {
                         let c = ui.ctx().clone();
                         if ui
                             .add_enabled(
                                 !busy,
-                                egui::Button::new(RichText::new("Vérifier MAJ Eglantine").size(12.0).strong().color(ON_ACCENT))
+                                egui::Button::new(RichText::new(format!("Vérifier MAJ {}", engine.label())).size(12.0).strong().color(ON_ACCENT))
                                     .fill(accent_c)
                                     .rounding(Rounding::same(9.0))
                                     .min_size(Vec2::new(160.0, 30.0)),
@@ -4265,7 +4318,7 @@ impl RevolationNativeApp {
                             .clicked()
                         {
                             self.bgm.play_press();
-                            self.eglantine_update = Some(crate::eglantine::check_update(move || c.request_repaint()));
+                            self.eglantine_update = Some((engine, crate::eglantine::check_update(engine, move || c.request_repaint())));
                         }
                         if chip(
                             ui,
@@ -4284,11 +4337,11 @@ impl RevolationNativeApp {
                         crate::eglantine::UpdateState::Idle => {}
                         crate::eglantine::UpdateState::Checking => {
                             ui.add_space(6.0);
-                            ui.label(RichText::new("Recherche de la dernière version sur GitHub…").size(11.5).color(TEXT_MUTED));
+                            ui.label(RichText::new(format!("Recherche de la dernière version d'{}…", engine.label())).size(11.5).color(TEXT_MUTED));
                         }
                         crate::eglantine::UpdateState::UpToDate(tag) => {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!("Eglantine est à jour ({tag}).")).size(11.5).color(ACCENT_OK));
+                            ui.label(RichText::new(format!("{} est à jour ({tag}).", engine.label())).size(11.5).color(ACCENT_OK));
                         }
                         crate::eglantine::UpdateState::Available(info) => {
                             ui.add_space(6.0);
@@ -4298,7 +4351,11 @@ impl RevolationNativeApp {
                                 (info.zip_url.clone(), info.size)
                             };
                             let c = ui.ctx().clone();
-                            let lbl = format!("Installer Eglantine {} ({} Mo)", info.name, (sz >> 20).max(1));
+                            let lbl = if sz > 0 {
+                                format!("Installer {} {} ({} Mo)", engine.label(), info.name, (sz >> 20).max(1))
+                            } else {
+                                format!("Installer {} {}", engine.label(), info.name)
+                            };
                             if ui
                                 .add(
                                     egui::Button::new(RichText::new(lbl).size(12.5).strong().color(ON_ACCENT))
@@ -4309,11 +4366,15 @@ impl RevolationNativeApp {
                                 .clicked()
                             {
                                 self.bgm.play_press();
-                                self.eglantine_update = Some(crate::eglantine::install_update(
-                                    url,
-                                    info.tag.clone(),
-                                    sz,
-                                    move || c.request_repaint(),
+                                self.eglantine_update = Some((
+                                    engine,
+                                    crate::eglantine::install_update(
+                                        engine,
+                                        url,
+                                        info.tag.clone(),
+                                        sz,
+                                        move || c.request_repaint(),
+                                    ),
                                 ));
                             }
                         }
@@ -4323,7 +4384,7 @@ impl RevolationNativeApp {
                         }
                         crate::eglantine::UpdateState::Done(tag) => {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!("Eglantine {tag} installé !")).size(11.5).color(ACCENT_OK));
+                            ui.label(RichText::new(format!("{} {tag} installé !", engine.label())).size(11.5).color(ACCENT_OK));
                         }
                         crate::eglantine::UpdateState::Failed(err) => {
                             ui.add_space(6.0);
@@ -4712,7 +4773,35 @@ impl RevolationNativeApp {
 
     fn render_settings_audio(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Son des jeux").size(16.0).strong().color(accent2()));
-        ui.label(RichText::new(format!("Périphérique : {} ({} Hz)", self.audio.device_name, self.audio.output_rate())).size(12.5).color(TEXT_MUTED));
+        ui.label(RichText::new(format!("Périphérique actif : {} ({} Hz)", self.audio.device_name, self.audio.output_rate())).size(12.5).color(TEXT_MUTED));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SORTIE AUDIO").size(11.5).strong().color(TEXT_MUTED));
+            if ui.small_button("Actualiser").clicked() {
+                self.bgm.play_press();
+                self.audio_devices = NativeAudioEngine::list_output_devices();
+            }
+        });
+        ui.add_space(4.0);
+        let devices = self.audio_devices.clone();
+        let mut chosen_device: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            if chip(ui, "Par défaut (système)", self.settings.audio_output_device.is_empty(), accent2()).clicked() {
+                chosen_device = Some(String::new());
+            }
+            for dev in &devices {
+                if chip(ui, dev, self.settings.audio_output_device == *dev, accent2()).clicked() {
+                    chosen_device = Some(dev.clone());
+                }
+            }
+        });
+        if let Some(target) = chosen_device {
+            self.settings.audio_output_device = target.clone();
+            self.audio.set_output_device(&target);
+            self.bgm.set_output_device(target);
+            self.settings.save();
+            self.bgm.play_press();
+        }
         ui.add_space(10.0);
         let mut vol = self.settings.volume;
         if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)).text("Volume des jeux")).changed() {
@@ -5450,9 +5539,11 @@ impl RevolationNativeApp {
             let cell_gap = 14.0_f32;
             let scroll_w = (left_inner.width() - 12.0).max(320.0);
             let tile_w = ((scroll_w - cell_gap * (cols as f32 - 1.0)) / cols as f32).max(105.0);
+            let tile_h = ((tile_w / cat.cover_aspect()).round() + 40.0).clamp(135.0, 360.0);
+            let tile_size = Vec2::new(tile_w, tile_h);
             let total_cells = filtered.len() + 1;
             let rows = (total_cells + cols - 1) / cols;
-            let row_h = tile_w + cell_gap;
+            let row_h = tile_h + cell_gap;
 
             // Auto-scroll fluide vers la tuile selectionnee a la manette
             let apply_pad_scroll = self.pad_lib_need_scroll;
@@ -5497,7 +5588,7 @@ impl RevolationNativeApp {
                                     let (clicked, hovered_tile, req_scrape, req_pick) = self.render_game_tile(
                                         ui,
                                         rom,
-                                        tile_w,
+                                        tile_size,
                                         cover_tex_id,
                                         pad_focused,
                                         prev_anim,
@@ -5546,7 +5637,7 @@ impl RevolationNativeApp {
                                 } else if idx == filtered.len() {
                                     let add_id = ui.make_persistent_id("tile_add_rom");
                                     let prev_anim = *self.tile_hover_anims.get(&add_id).unwrap_or(&0.0);
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(tile_w), egui::Sense::click());
+                                    let (rect, resp) = ui.allocate_exact_size(tile_size, egui::Sense::click());
                                     let hov = resp.hovered();
                                     let hi = hov || pad_focused;
                                     let target_a = if hi { 1.0_f32 } else { 0.0_f32 };
@@ -5771,11 +5862,35 @@ impl RevolationNativeApp {
         }
     }
 
+    fn maybe_trigger_acnl_easter_egg(&mut self, cat: ConsoleCategory, rom_path: &Path) {
+        if cat != ConsoleCategory::Nintendo3ds || self.settings.easter_egg_mask_seen {
+            return;
+        }
+        let Some(id) = n3ds::title_id(rom_path) else {
+            return;
+        };
+        if !n3ds::is_acnl_title_id(id) {
+            return;
+        }
+        self.settings.easter_egg_mask_seen = true;
+        self.settings.save();
+        self.achievements.popups.push(crate::achievements::AchievementPopup {
+            title: "The real mask ???".into(),
+            badge: String::new(),
+            description: "Un secret familier sommeille derrière ce village...".into(),
+            points: 0,
+            is_banner: false,
+            created_at: Instant::now(),
+            duration_secs: 6.5,
+        });
+        self.audio.play_unlock_chime();
+    }
+
     fn render_game_tile(
         &self,
         ui: &mut egui::Ui,
         rom: &Path,
-        width: f32,
+        tile_size: Vec2,
         cover_tex: Option<egui::TextureId>,
         pad_focused: bool,
         hover_anim: f32,
@@ -5783,8 +5898,9 @@ impl RevolationNativeApp {
         time_s: f32,
         enter_offset_y: f32,
     ) -> (bool, bool, bool, bool) {
-        // Tuile carree avec animation fluide (zoom + soulèvement + halo respirant + reflet brillant + badge Jouer)
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(width), egui::Sense::click());
+        // Tuile adaptee aux proportions de la jaquette avec animation fluide
+        let width = tile_size.x;
+        let (rect, resp) = ui.allocate_exact_size(tile_size, egui::Sense::click());
         let hov = resp.hovered();
         let a = hover_anim.clamp(0.0, 1.0);
         let ease = 1.0 - (1.0 - a).powi(3);

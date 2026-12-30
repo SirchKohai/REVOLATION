@@ -317,7 +317,10 @@ fn is_protected_rel(rel: &str) -> bool {
             return true;
         }
     }
-    low.starts_with("cores/eglantine/user/") || low.ends_with(".keys") || low.ends_with(".nca")
+    low.starts_with("cores/eden/user/")
+        || low.starts_with("cores/eglantine/user/")
+        || low.ends_with(".keys")
+        || low.ends_with(".nca")
 }
 
 fn extract_preserving_user_data(zip_path: &Path, stage: &Path) -> Result<(), String> {
@@ -428,6 +431,7 @@ mod tests {
     fn protected_paths_are_skipped_by_updater() {
         assert!(is_protected_rel("ROMS/Nintendo/Switch/game.nsp"));
         assert!(is_protected_rel("Parametres/settings_native.json"));
+        assert!(is_protected_rel("cores/eden/user/keys/prod.keys"));
         assert!(is_protected_rel("cores/eglantine/user/keys/prod.keys"));
         assert!(!is_protected_rel("REVOLATION.exe"));
         assert!(!is_protected_rel("cores/gambatte_libretro.dll"));

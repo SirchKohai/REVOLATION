@@ -1,7 +1,8 @@
 use crate::config::music_dir;
 use rand::seq::SliceRandom;
 use rodio::buffer::SamplesBuffer;
-use rodio::{Decoder, OutputStream, Sink, Source};
+use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
@@ -47,6 +48,7 @@ enum BgmCmd {
     PlayPress,
     SetSource(Vec<PathBuf>),
     SetSfxFiles(Option<PathBuf>, Option<PathBuf>),
+    SetOutputDevice(String),
 }
 
 pub struct MenuBgmPlayer {
@@ -56,7 +58,19 @@ pub struct MenuBgmPlayer {
 }
 
 impl MenuBgmPlayer {
+    #[allow(dead_code)]
     pub fn new(enabled: bool, volume: f32, track_pref: String, sfx_enabled: bool, sfx_volume: f32) -> Self {
+        Self::new_with_device(enabled, volume, track_pref, sfx_enabled, sfx_volume, String::new())
+    }
+
+    pub fn new_with_device(
+        enabled: bool,
+        volume: f32,
+        track_pref: String,
+        sfx_enabled: bool,
+        sfx_volume: f32,
+        device_pref: String,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<BgmCmd>();
         let initial_tracks = scan_music_tracks();
         let state = Arc::new(Mutex::new(BgmSnapshot {
@@ -71,7 +85,7 @@ impl MenuBgmPlayer {
 
         let st_thread = Arc::clone(&state);
         thread::spawn(move || {
-            bgm_worker_loop(rx, st_thread, enabled, volume, track_pref, sfx_enabled, sfx_volume);
+            bgm_worker_loop(rx, st_thread, enabled, volume, track_pref, sfx_enabled, sfx_volume, device_pref);
         });
 
         Self {
@@ -138,6 +152,10 @@ impl MenuBgmPlayer {
     /// Fondu de sortie doux avant la fermeture de l'emulateur.
     pub fn fade_out_for_exit(&self) {
         let _ = self.tx.send(BgmCmd::FadeOutForExit);
+    }
+
+    pub fn set_output_device(&self, device_name: String) {
+        let _ = self.tx.send(BgmCmd::SetOutputDevice(device_name));
     }
 
     /// Joue le son de navigation `mouseover.ogg` (avec anti-spam 90 ms).
@@ -208,7 +226,7 @@ fn pretty_track_name(file_name: &str) -> String {
         return "Miiverse Theme".into();
     }
     let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(file_name);
-    stem.replace('_', " ").replace('-', " ")
+    stem.replace(" - ", " · ").replace('_', " ").replace('-', " ")
 }
 
 fn scan_music_tracks() -> Vec<BgmTrack> {
@@ -285,6 +303,21 @@ enum PendingFadeAction {
     SwitchTrack(usize),
 }
 
+fn open_bgm_stream(preferred: &str) -> Option<(OutputStream, OutputStreamHandle)> {
+    let pref = preferred.trim();
+    if !pref.is_empty() {
+        let host = rodio::cpal::default_host();
+        if let Ok(mut devs) = host.output_devices() {
+            if let Some(dev) = devs.find(|d| d.name().ok().is_some_and(|n| n.trim() == pref)) {
+                if let Ok(pair) = OutputStream::try_from_device(&dev) {
+                    return Some(pair);
+                }
+            }
+        }
+    }
+    OutputStream::try_default().ok()
+}
+
 fn bgm_worker_loop(
     rx: mpsc::Receiver<BgmCmd>,
     state: Arc<Mutex<BgmSnapshot>>,
@@ -293,11 +326,12 @@ fn bgm_worker_loop(
     mut track_pref: String,
     mut sfx_enabled: bool,
     mut sfx_volume: f32,
+    device_pref: String,
 ) {
-    let Ok((_stream, stream_handle)) = OutputStream::try_default() else {
+    let Some((mut _stream, mut stream_handle)) = open_bgm_stream(&device_pref) else {
         return;
     };
-    let Ok(sink) = Sink::try_new(&stream_handle) else {
+    let Ok(mut sink) = Sink::try_new(&stream_handle) else {
         return;
     };
 
@@ -426,6 +460,31 @@ fn bgm_worker_loop(
                     BgmCmd::SetSfxFiles(hover, press) => {
                         sfx_hover = load_sfx(hover.as_ref(), SFX_MOUSEOVER_OGG);
                         sfx_press = load_sfx(press.as_ref(), SFX_PRESS_OGG);
+                        continue;
+                    }
+                    BgmCmd::SetOutputDevice(pref) => {
+                        sink.stop();
+                        drop(sink);
+                        drop(_stream);
+                        let Some((new_stream, new_handle)) = open_bgm_stream(&pref) else {
+                            return;
+                        };
+                        let Ok(new_sink) = Sink::try_new(&new_handle) else {
+                            return;
+                        };
+                        _stream = new_stream;
+                        stream_handle = new_handle;
+                        sink = new_sink;
+                        sink.set_volume(current_gain.clamp(0.0, 1.0));
+                        if !tracks.is_empty() {
+                            let _ = enqueue_track(&sink, &tracks[current_idx]);
+                        }
+                        if enabled && !in_game && !user_paused && !exiting && !away {
+                            sink.play();
+                        } else {
+                            sink.pause();
+                        }
+                        sync_state(&tracks, current_idx, enabled, in_game, user_paused, &sink);
                         continue;
                     }
                     BgmCmd::SetSource(files) => {
@@ -724,6 +783,25 @@ mod tests {
             let ord = build_shuffle_order(4, Some(2));
             assert_eq!(ord.len(), 4);
             assert_ne!(ord[0], 2);
+        }
+    }
+
+    #[test]
+    fn test_all_installed_bgm_tracks_decode() {
+        let tracks = scan_music_tracks();
+        assert!(!tracks.is_empty(), "Aucune piste dans Musique/");
+        assert!(
+            !tracks.iter().any(|t| t.file_name.eq_ignore_ascii_case("Main Menu - Nintendo Wii Music Collection.mp3")),
+            "La piste Wii Main Menu doit rester uniquement dans le theme Wii !"
+        );
+        for tr in &tracks {
+            let f = File::open(&tr.path).expect("open mp3");
+            Decoder::new(BufReader::new(f)).unwrap_or_else(|e| panic!("Decodage KO pour {}: {e}", tr.file_name));
+        }
+        let wii_track = crate::config::themes_dir().join("chaines").join("Main Menu - Nintendo Wii Music Collection.mp3");
+        if wii_track.is_file() {
+            let f = File::open(&wii_track).expect("open wii theme track");
+            Decoder::new(BufReader::new(f)).expect("Decodage piste theme Wii KO");
         }
     }
 }

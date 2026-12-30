@@ -1,7 +1,29 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+fn pop_stereo_frame(
+    guard: &mut VecDeque<f32>,
+    hold_l: &mut f32,
+    hold_r: &mut f32,
+    underruns: &AtomicU64,
+    gain: f32,
+) -> (f32, f32) {
+    let (l, r) = if guard.len() >= 2 {
+        let sl = guard.pop_front().unwrap_or(0.0);
+        let sr = guard.pop_front().unwrap_or(sl);
+        *hold_l = sl;
+        *hold_r = sr;
+        (sl, sr)
+    } else {
+        underruns.fetch_add(1, Ordering::Relaxed);
+        *hold_l *= 0.992;
+        *hold_r *= 0.992;
+        (*hold_l, *hold_r)
+    };
+    ((l * gain).clamp(-1.0, 1.0), (r * gain).clamp(-1.0, 1.0))
+}
 
 struct ResamplerState {
     frac_pos: f64,
@@ -17,13 +39,49 @@ pub struct NativeAudioEngine {
     channels: usize,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
+    underrun_frames: Arc<AtomicU64>,
+    trim_events: Arc<AtomicU64>,
     pub available: bool,
     pub device_name: String,
     pub last_error: String,
 }
 
 impl NativeAudioEngine {
+    /// Liste les périphériques de sortie audio disponibles sur le système.
+    pub fn list_output_devices() -> Vec<String> {
+        let host = cpal::default_host();
+        let mut out = Vec::new();
+        if let Ok(devs) = host.output_devices() {
+            for dev in devs {
+                if let Ok(name) = dev.name() {
+                    let trimmed = name.trim().to_string();
+                    if !trimmed.is_empty() && !out.iter().any(|x| x == &trimmed) {
+                        out.push(trimmed);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn resolve_output_device(host: &cpal::Host, preferred: &str) -> Option<cpal::Device> {
+        let pref = preferred.trim();
+        if !pref.is_empty() {
+            if let Ok(mut devs) = host.output_devices() {
+                if let Some(found) = devs.find(|d| d.name().ok().is_some_and(|n| n.trim() == pref)) {
+                    return Some(found);
+                }
+            }
+        }
+        host.default_output_device()
+    }
+
+    #[allow(dead_code)]
     pub fn new(volume: f32, muted: bool) -> Self {
+        Self::new_with_device(volume, muted, "")
+    }
+
+    pub fn new_with_device(volume: f32, muted: bool, preferred: &str) -> Self {
         let buffer = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(32768)));
         let resampler = Mutex::new(ResamplerState {
             frac_pos: 0.0,
@@ -32,39 +90,64 @@ impl NativeAudioEngine {
         });
         let volume_bits = Arc::new(AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()));
         let muted_flag = Arc::new(AtomicBool::new(muted));
+        let underrun_frames = Arc::new(AtomicU64::new(0));
+        let trim_events = Arc::new(AtomicU64::new(0));
+        let (stream, output_rate, channels, available, device_name, last_error) =
+            Self::open_output_stream(preferred, &buffer, &volume_bits, &muted_flag, &underrun_frames);
+        Self {
+            _stream: stream,
+            buffer,
+            resampler,
+            output_rate,
+            channels,
+            volume_bits,
+            muted: muted_flag,
+            underrun_frames,
+            trim_events,
+            available,
+            device_name,
+            last_error,
+        }
+    }
 
+    /// Change le périphérique de sortie à chaud tout en conservant l'état audio courant.
+    pub fn set_output_device(&mut self, preferred: &str) {
+        self.clear();
+        self._stream = None;
+        let (stream, output_rate, channels, available, device_name, last_error) =
+            Self::open_output_stream(preferred, &self.buffer, &self.volume_bits, &self.muted, &self.underrun_frames);
+        self._stream = stream;
+        self.output_rate = output_rate;
+        self.channels = channels;
+        self.available = available;
+        self.device_name = device_name;
+        self.last_error = last_error;
+    }
+
+    fn open_output_stream(
+        preferred: &str,
+        buffer: &Arc<Mutex<VecDeque<f32>>>,
+        volume_bits: &Arc<AtomicU32>,
+        muted_flag: &Arc<AtomicBool>,
+        underrun_frames: &Arc<AtomicU64>,
+    ) -> (Option<cpal::Stream>, u32, usize, bool, String, String) {
         let host = cpal::default_host();
-        let Some(device) = host.default_output_device() else {
-            return Self {
-                _stream: None,
-                buffer,
-                resampler,
-                output_rate: 48000,
-                channels: 2,
-                volume_bits,
-                muted: muted_flag,
-                available: false,
-                device_name: "Aucun".into(),
-                last_error: "Aucun périphérique audio trouvé".into(),
-            };
+        let Some(device) = Self::resolve_output_device(&host, preferred) else {
+            return (
+                None,
+                48000,
+                2,
+                false,
+                "Aucun".into(),
+                "Aucun périphérique audio trouvé".into(),
+            );
         };
 
         let device_name = device.name().unwrap_or_else(|_| "Audio Windows".into());
         let supported = match device.default_output_config() {
             Ok(c) => c,
             Err(e) => {
-                return Self {
-                    _stream: None,
-                    buffer,
-                    resampler,
-                    output_rate: 48000,
-                    channels: 2,
-                    volume_bits,
-                    muted: muted_flag,
-                    available: false,
-                    device_name,
-                    last_error: e.to_string(),
-                };
+                return (None, 48000, 2, false, device_name, e.to_string());
             }
         };
 
@@ -76,6 +159,7 @@ impl NativeAudioEngine {
         let buf_cb = Arc::clone(&buffer);
         let vol_cb = Arc::clone(&volume_bits);
         let mute_cb = Arc::clone(&muted_flag);
+        let under_cb = Arc::clone(&underrun_frames);
 
         let err_fn = |err| {
             eprintln!("[REVOLATION AUDIO] Erreur stream: {}", err);
@@ -93,26 +177,15 @@ impl NativeAudioEngine {
                         let gain = if is_muted { 0.0 } else { vol };
                         let mut guard = buf_cb.lock().unwrap();
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = if guard.len() >= 2 {
-                                let sl = guard.pop_front().unwrap_or(0.0);
-                                let sr = guard.pop_front().unwrap_or(sl);
-                                hold_l = sl;
-                                hold_r = sr;
-                                (sl, sr)
-                            } else {
-                                // Decroissance douce anti-clic en cas de micro-underrun
-                                hold_l *= 0.992;
-                                hold_r *= 0.992;
-                                (hold_l, hold_r)
-                            };
+                            let (l, r) = pop_stereo_frame(&mut guard, &mut hold_l, &mut hold_r, &under_cb, gain);
                             if channels >= 2 {
-                                frame[0] = (l * gain).clamp(-1.0, 1.0);
-                                frame[1] = (r * gain).clamp(-1.0, 1.0);
+                                frame[0] = l;
+                                frame[1] = r;
                                 for extra in &mut frame[2..] {
                                     *extra = 0.0;
                                 }
                             } else if !frame.is_empty() {
-                                frame[0] = ((l + r) * 0.5 * gain).clamp(-1.0, 1.0);
+                                frame[0] = (l + r) * 0.5;
                             }
                         }
                     },
@@ -131,19 +204,9 @@ impl NativeAudioEngine {
                         let gain = if is_muted { 0.0 } else { vol };
                         let mut guard = buf_cb.lock().unwrap();
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = if guard.len() >= 2 {
-                                let sl = guard.pop_front().unwrap_or(0.0);
-                                let sr = guard.pop_front().unwrap_or(sl);
-                                hold_l = sl;
-                                hold_r = sr;
-                                (sl, sr)
-                            } else {
-                                hold_l *= 0.992;
-                                hold_r *= 0.992;
-                                (hold_l, hold_r)
-                            };
-                            let sl = ((l * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
-                            let sr = ((r * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
+                            let (l, r) = pop_stereo_frame(&mut guard, &mut hold_l, &mut hold_r, &under_cb, gain);
+                            let sl = (l * 32767.0) as i16;
+                            let sr = (r * 32767.0) as i16;
                             if channels >= 2 {
                                 frame[0] = sl;
                                 frame[1] = sr;
@@ -170,19 +233,9 @@ impl NativeAudioEngine {
                         let gain = if is_muted { 0.0 } else { vol };
                         let mut guard = buf_cb.lock().unwrap();
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = if guard.len() >= 2 {
-                                let sl = guard.pop_front().unwrap_or(0.0);
-                                let sr = guard.pop_front().unwrap_or(sl);
-                                hold_l = sl;
-                                hold_r = sr;
-                                (sl, sr)
-                            } else {
-                                hold_l *= 0.992;
-                                hold_r *= 0.992;
-                                (hold_l, hold_r)
-                            };
-                            let ul = (((l * gain).clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16;
-                            let ur = (((r * gain).clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16;
+                            let (l, r) = pop_stereo_frame(&mut guard, &mut hold_l, &mut hold_r, &under_cb, gain);
+                            let ul = ((l * 0.5 + 0.5) * 65535.0) as u16;
+                            let ur = ((r * 0.5 + 0.5) * 65535.0) as u16;
                             if channels >= 2 {
                                 frame[0] = ul;
                                 frame[1] = ur;
@@ -196,62 +249,25 @@ impl NativeAudioEngine {
                 )
             }
             _ => {
-                return Self {
-                    _stream: None,
-                    buffer,
-                    resampler,
-                    output_rate,
-                    channels,
-                    volume_bits,
-                    muted: muted_flag,
-                    available: false,
+                return (
+                    None,
+                    48000,
+                    2,
+                    false,
                     device_name,
-                    last_error: format!("Format audio non supporte: {:?}", sample_fmt),
-                };
+                    format!("Format audio non supporte: {:?}", sample_fmt),
+                );
             }
         };
 
         match stream_res {
             Ok(stream) => {
                 if let Err(e) = stream.play() {
-                    return Self {
-                        _stream: None,
-                        buffer,
-                        resampler,
-                        output_rate,
-                        channels,
-                        volume_bits,
-                        muted: muted_flag,
-                        available: false,
-                        device_name,
-                        last_error: e.to_string(),
-                    };
+                    return (None, output_rate, channels, false, device_name, e.to_string());
                 }
-                Self {
-                    _stream: Some(stream),
-                    buffer,
-                    resampler,
-                    output_rate,
-                    channels,
-                    volume_bits,
-                    muted: muted_flag,
-                    available: true,
-                    device_name,
-                    last_error: String::new(),
-                }
+                (Some(stream), output_rate, channels, true, device_name, String::new())
             }
-            Err(e) => Self {
-                _stream: None,
-                buffer,
-                resampler,
-                output_rate,
-                channels,
-                volume_bits,
-                muted: muted_flag,
-                available: false,
-                device_name,
-                last_error: e.to_string(),
-            },
+            Err(e) => (None, output_rate, channels, false, device_name, e.to_string()),
         }
     }
 
@@ -281,10 +297,32 @@ impl NativeAudioEngine {
         }
     }
 
+    pub fn diag_summary(&self) -> (usize, u64, u64) {
+        let buf_ms = self
+            .buffer
+            .lock()
+            .map(|g| (g.len() / 2) * 1000 / self.output_rate.max(1) as usize)
+            .unwrap_or(0);
+        (
+            buf_ms,
+            self.underrun_frames.load(Ordering::Relaxed),
+            self.trim_events.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn buffered_ms(&self) -> usize {
+        self.diag_summary().0
+    }
+
     /// Resampler continu phase-locked avec Dynamic Rate Control (DRC ±0.8 %) :
     /// - Supprime les clics a chaque frontiere de frame (44.1 kHz PS1 -> 48 kHz WASAPI)
     /// - Maintient automatiquement le buffer autour de ~70 ms sans coupures ni glissements
     pub fn push_i16_stereo(&self, interleaved: &[i16], in_rate: f64) {
+        self.push_i16_stereo_seam(interleaved, in_rate, false);
+    }
+
+    /// Comme `push_i16_stereo`, avec fondu court d'entree (~1,5 ms) si des trames ont ete sautees (mode Turbo).
+    pub fn push_i16_stereo_seam(&self, interleaved: &[i16], in_rate: f64, blend_seam: bool) {
         if !self.available || self.muted.load(Ordering::Relaxed) || interleaved.len() < 2 {
             return;
         }
@@ -301,6 +339,7 @@ impl NativeAudioEngine {
 
         let Ok(mut guard) = self.buffer.lock() else { return; };
         let Ok(mut rs) = self.resampler.lock() else { return; };
+        let seam_start = guard.len();
 
         // Dynamic Rate Control : ajuste tres legerement le pas (±0.8 %, imperceptible a l'oreille)
         let fill_err = ((guard.len() as f64) - (target_samples as f64)) / (target_samples as f64).max(1.0);
@@ -332,12 +371,26 @@ impl NativeAudioEngine {
             pos += step;
         }
 
+        if blend_seam {
+            let added_frames = (guard.len().saturating_sub(seam_start)) / 2;
+            let fade_frames = added_frames.min(64);
+            for f in 0..fade_frames {
+                let t = (f + 1) as f32 / fade_frames as f32;
+                let idx = seam_start + f * 2;
+                if let (Some(l), Some(r)) = (guard.get(idx).copied(), guard.get(idx + 1).copied()) {
+                    guard[idx] = rs.prev_l + (l - rs.prev_l) * t;
+                    guard[idx + 1] = rs.prev_r + (r - rs.prev_r) * t;
+                }
+            }
+        }
+
         rs.frac_pos = pos - in_len_f;
         rs.prev_l = interleaved[(in_frames - 1) * 2] as f32 / 32768.0;
         rs.prev_r = interleaved[(in_frames - 1) * 2 + 1] as f32 / 32768.0;
 
         // Si le buffer depasse 180 ms (ex: sortie de pause/lag), reduire proprement vers ~90 ms
         if guard.len() > max_samples {
+            self.trim_events.fetch_add(1, Ordering::Relaxed);
             let trim_to = (self.output_rate as usize * 90 / 1000) * 2;
             while guard.len() > trim_to {
                 guard.pop_front();

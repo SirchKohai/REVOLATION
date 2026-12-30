@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "REVOLATION";
 pub const APP_AUTHOR: &str = "KSSOSCorp";
-pub const APP_VERSION: &str = "2.0.0.2";
+pub const APP_VERSION: &str = "2.0.0.3";
 
 #[derive(Clone, Debug)]
 pub struct DmgPalette {
@@ -254,14 +254,17 @@ pub fn ensure_dirs() {
     let _ = fs::create_dir_all(egl_bak.join("nand/system/Contents/registered"));
     #[cfg(not(target_os = "android"))]
     {
-        let egl_user = cores_dir().join("eglantine/user");
-        if cores_dir().join("eglantine").is_dir() {
-            let _ = fs::create_dir_all(egl_user.join("keys"));
-            let _ = fs::create_dir_all(egl_user.join("config"));
-            let _ = fs::create_dir_all(egl_user.join("nand/system/Contents/registered"));
-            let _ = fs::create_dir_all(egl_user.join("nand/user/save"));
-            let _ = fs::create_dir_all(egl_user.join("sdmc"));
-            let _ = fs::create_dir_all(egl_user.join("tas"));
+        for engine_dir in ["eden", "eglantine"] {
+            let root = cores_dir().join(engine_dir);
+            if root.is_dir() {
+                let u = root.join("user");
+                let _ = fs::create_dir_all(u.join("keys"));
+                let _ = fs::create_dir_all(u.join("config"));
+                let _ = fs::create_dir_all(u.join("nand/system/Contents/registered"));
+                let _ = fs::create_dir_all(u.join("nand/user/save"));
+                let _ = fs::create_dir_all(u.join("sdmc"));
+                let _ = fs::create_dir_all(u.join("tas"));
+            }
         }
     }
 }
@@ -529,6 +532,10 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     #[serde(default)]
     pub ignored_update_tag: String,
+    #[serde(default)]
+    pub audio_output_device: String,
+    #[serde(default)]
+    pub easter_egg_mask_seen: bool,
     pub recent_roms: Vec<String>,
     pub rom_folders: Vec<String>,
     pub console_folders: HashMap<String, Vec<String>>,
@@ -572,6 +579,8 @@ impl Default for AppSettings {
             ra_token: String::new(),
             check_updates_on_startup: true,
             ignored_update_tag: String::new(),
+            audio_output_device: String::new(),
+            easter_egg_mask_seen: false,
             recent_roms: Vec::new(),
             rom_folders: Vec::new(),
             console_folders: HashMap::new(),

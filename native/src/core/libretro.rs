@@ -32,7 +32,9 @@ const RETRO_ENV_SET_SYSTEM_AV_INFO: u32 = 32;
 const RETRO_ENV_SET_CONTROLLER_INFO: u32 = 35;
 const RETRO_ENV_SET_GEOMETRY: u32 = 37;
 const RETRO_ENV_GET_LANGUAGE: u32 = 39;
-const RETRO_ENV_SET_HW_SHARED_CONTEXT: u32 = 44 | 0x10000;
+const RETRO_ENV_SET_HW_SHARED_CONTEXT: u32 = 44;
+const RETRO_ENV_GET_FASTFORWARDING: u32 = 49 | 0x10000;
+const RETRO_ENV_GET_TARGET_REFRESH_RATE: u32 = 50 | 0x10000;
 const RETRO_ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
 const RETRO_ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
 const RETRO_ENV_GET_CORE_ASSETS_DIRECTORY: u32 = 30;
@@ -319,6 +321,11 @@ fn init_cb_state(console_id: &str, options: &[(&str, String)]) {
         ("dolphin_renderer", "Hardware"),
         ("dolphin_osd_enabled", "disabled"),
         ("dolphin_ir_mode", "2"), // le pointeur de la Wiimote suit celui de l'application
+        ("dolphin_call_back_audio_method", "0"), // Sync (pousse chaque trame : supprime les coupures audio)
+        ("dolphin_main_cpu_thread", "disabled"), // Single Core : supprime les coupures/chevauchements DSP/CPU GC/Wii
+        ("dolphin_dsp_hle", "enabled"),
+        ("dolphin_dsp_jit", "enabled"),
+        ("dolphin_wait_for_shaders", "disabled"),
         ("rpcs3_license_area", "eu"),
         ("xenia_user_country", "France"),
         ("citra_analog_function", "c_stick"),
@@ -591,6 +598,20 @@ unsafe extern "C" fn cb_environment(cmd: u32, data: *mut c_void) -> bool {
         RETRO_ENV_GET_LANGUAGE => {
             if !data.is_null() {
                 *(data as *mut u32) = region::LANGUAGES[CONSOLE_LANG.load(Ordering::Relaxed)].code;
+                return true;
+            }
+            false
+        }
+        RETRO_ENV_GET_FASTFORWARDING => {
+            if !data.is_null() {
+                *(data as *mut bool) = false;
+                return true;
+            }
+            false
+        }
+        RETRO_ENV_GET_TARGET_REFRESH_RATE => {
+            if !data.is_null() {
+                *(data as *mut f32) = 60.0;
                 return true;
             }
             false
@@ -1752,6 +1773,10 @@ mod tests {
         let first: i32 = if var("CORE_LOAD").is_some() { 1 } else { 3 }; // première étape où l'on appuie
         for step in 0..var("CORE_STEPS").and_then(|v| v.parse().ok()).unwrap_or(6) {
             let (t1, mut pcm, mut run, mut worst) = (Instant::now(), 0, 0.0, 0.0f64);
+            let (mut a_zero, mut a_min, mut a_max, mut a_jumps) = (0u32, usize::MAX, 0usize, 0u32);
+            let mut prev_lr = (0i32, 0i32);
+            let mut wav_all: Vec<i16> = Vec::new();
+            let dump_wav = var("CORE_WAV").is_some();
             let hold = keys.iter().rev().find(|(s, _)| *s <= step).map_or(hold, |k| k.1);
             let pad = if step >= first { PadInput { bits: hold, sticks: [20000, -20000, -10000, 10000], ..Default::default() } } else { PadInput::default() };
             // `CORE_TOUCH=x:y,…` : pointeur (−100 à 100), une position par étape.
@@ -1761,13 +1786,56 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(16));
                 }
                 core.set_pad(PadInput { touch: at, ..if n / 20 % 2 == 0 { pad } else { PadInput::default() } }); // appuis répétés
-                pcm += core.step_frame(true, false).map_or(0, |p| p.len());
+                if let Some(p) = core.step_frame(true, false) {
+                    pcm += p.len();
+                    if p.is_empty() {
+                        a_zero += 1;
+                    } else {
+                        a_min = a_min.min(p.len());
+                        a_max = a_max.max(p.len());
+                        if let Some((&l, &r)) = p.first().zip(p.get(1)) {
+                            if (l as i32 - prev_lr.0).abs() > 6000 || (r as i32 - prev_lr.1).abs() > 6000 {
+                                a_jumps += 1;
+                            }
+                        }
+                        if p.len() >= 2 {
+                            prev_lr = (p[p.len() - 2] as i32, p[p.len() - 1] as i32);
+                        }
+                        if dump_wav {
+                            wav_all.extend_from_slice(&p);
+                        }
+                    }
+                }
                 run += core.run_ms;
                 worst = worst.max(core.last_frame_ms);
             }
+            if a_min == usize::MAX {
+                a_min = 0;
+            }
             let (w, h, rgba) = core.copy_frame_rgba(None);
             let lit = rgba.chunks(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 30).count();
-            eprintln!("étape {step} : {w}x{h} {:.1} ms/image (moteur {:.1}, pire {worst:.0}) {:.1} im/s son={pcm} pixels allumés={lit}", t1.elapsed().as_secs_f64() * 1000.0 / frames as f64, run / frames as f64, core.fps);
+            eprintln!("étape {step} : {w}x{h} {:.1} ms/image (moteur {:.1}, pire {worst:.0}) {:.1} im/s sr={} son={pcm} (zeros={a_zero} min={a_min} max={a_max} jumps={a_jumps}) pixels allumés={lit}", t1.elapsed().as_secs_f64() * 1000.0 / frames as f64, run / frames as f64, core.fps, core.sample_rate);
+            if dump_wav && !wav_all.is_empty() {
+                let path = format!("{}{step}.wav", var("CORE_OUT").unwrap());
+                let bytes: Vec<u8> = wav_all.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let mut hdr = Vec::with_capacity(44 + bytes.len());
+                let sr = core.sample_rate.round() as u32;
+                let data_len = bytes.len() as u32;
+                hdr.extend_from_slice(b"RIFF");
+                hdr.extend_from_slice(&(36 + data_len).to_le_bytes());
+                hdr.extend_from_slice(b"WAVEfmt ");
+                hdr.extend_from_slice(&16u32.to_le_bytes());
+                hdr.extend_from_slice(&1u16.to_le_bytes());
+                hdr.extend_from_slice(&2u16.to_le_bytes());
+                hdr.extend_from_slice(&sr.to_le_bytes());
+                hdr.extend_from_slice(&(sr * 4).to_le_bytes());
+                hdr.extend_from_slice(&4u16.to_le_bytes());
+                hdr.extend_from_slice(&16u16.to_le_bytes());
+                hdr.extend_from_slice(b"data");
+                hdr.extend_from_slice(&data_len.to_le_bytes());
+                hdr.extend_from_slice(&bytes);
+                let _ = fs::write(&path, hdr);
+            }
             image::save_buffer(format!("{}{step}.png", var("CORE_OUT").unwrap()), &rgba, w as u32, h as u32, image::ColorType::Rgba8).unwrap();
         }
         if let (Some(p), Some(state)) = (var("CORE_SAVE"), core.serialize_ram()) {

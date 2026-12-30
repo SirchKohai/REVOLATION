@@ -55,10 +55,15 @@ pub fn engine_options(key: &'static str, value: &str) -> Vec<(&'static str, Stri
 
 const PSP: &[CoreOption] = &[
     opt("ppsspp_internal_resolution", "Résolution interne", true, &[
-        ("960x544", "2x"), ("480x272", "Origine"), ("1440x816", "3x"), ("1920x1088", "Full HD"), ("3840x2176", "4K"),
+        ("960x544", "2x (544p)"),
+        ("480x272", "1x (Origine)"),
+        ("1440x816", "3x (720p+)"),
+        ("1920x1088", "4x (1080p)"),
+        ("2880x1632", "6x (1440p+)"),
+        ("3840x2176", "8x (4K)"),
     ]),
     opt("ppsspp_texture_filtering", "Filtrage des textures", false, &[
-        ("Auto", "Comme la console"), ("Linear", "Lissé"), ("Nearest", "Net"),
+        ("Auto", "Comme la console"), ("Linear", "Lissé"), ("Nearest", "Net (image nette)"),
     ]),
     opt("ppsspp_button_preference", "Bouton de validation", true, &[("Cross", "Croix"), ("Circle", "Rond")]),
     opt("ppsspp_auto_frameskip", "Saut d'images si le jeu rame", false, OFF_ON),
@@ -67,7 +72,9 @@ const PSP: &[CoreOption] = &[
 ];
 
 const PS_VITA: &[CoreOption] = &[
-    opt("vita3k_resolution_multiplier", "Résolution interne", true, &[("1", "Origine"), ("2", "Full HD"), ("4", "4K")]),
+    opt("vita3k_resolution_multiplier", "Résolution interne", true, &[
+        ("2", "2x (1080p)"), ("1", "1x (Origine)"), ("3", "3x (1440p)"), ("4", "4x (4K)"),
+    ]),
     opt("vita3k_anisotropic_filtering", "Netteté des textures au loin", true, &[("1", "Origine"), ("4", "4x"), ("16", "16x")]),
     opt("vita3k_sys_button", "Bouton de validation", true, &[("1", "Croix"), ("0", "Rond")]),
     opt("vita3k_disable_surface_sync", "Accélérer l'affichage (moins fidèle)", true, OFF_ON),
@@ -92,7 +99,9 @@ const NINTENDO_DS: &[CoreOption] = &[
         ("builtin", "Intégré (recommandé)"), ("native", "Mes fichiers (si les trois sont installés)"),
     ]),
     opt("melonds_render_mode", "Rendu 3D", true, &[("software", "Fidèle"), ("opengl", "Haute définition")]),
-    opt("melonds_opengl_resolution", "Résolution 3D (haute définition)", false, &[("2", "2x"), ("1", "1x"), ("4", "4x"), ("6", "6x")]),
+    opt("melonds_opengl_resolution", "Résolution 3D (haute définition)", false, &[
+        ("2", "2x (HD)"), ("1", "1x (Origine)"), ("4", "4x (1080p)"), ("6", "6x (1440p)"),
+    ]),
     opt("revo_touch", "Écran tactile", false, &[
         ("both", "Pavé PS4 / PS5 et joystick droit"), ("pad", "Pavé tactile PS4 / PS5"), ("stick", "Joystick droit"),
     ]),
@@ -104,14 +113,14 @@ const NINTENDO_DS: &[CoreOption] = &[
 
 const NINTENDO_3DS: &[CoreOption] = &[
     opt("citra_resolution_factor", "Résolution interne (1x à 6x)", true, &[
-        ("2", "2x"), ("1", "1x (Origine)"), ("3", "3x"), ("4", "4x"), ("5", "5x"), ("6", "6x"),
+        ("2", "2x"), ("1", "1x (Origine)"), ("3", "3x (720p)"), ("4", "4x (1080p)"), ("5", "5x"), ("6", "6x (1440p)"),
     ]),
     opt("citra_texture_filter", "Filtre des textures (Anime4K)", false, &[
         ("none", "Aucun"), ("Anime4K", "Anime4K (1x-6x)"), ("Bicubic", "Bicubique"),
         ("ScaleForce", "ScaleForce"), ("xBRZ", "xBRZ"), ("MMPX", "MMPX"),
     ]),
     opt("citra_texture_sampling", "Échantillonnage des textures", false, &[
-        ("GameControlled", "Selon le jeu"), ("NearestNeighbor", "Net"), ("Linear", "Lissé"),
+        ("GameControlled", "Selon le jeu"), ("NearestNeighbor", "Net (image nette)"), ("Linear", "Lissé"),
     ]),
     opt(LAYOUT_3DS, "Disposition des écrans", false, &[
         ("default", "L'un sur l'autre"), ("default/swap", "L'un sur l'autre (inversés)"),
@@ -133,7 +142,12 @@ const NINTENDO_3DS: &[CoreOption] = &[
 ];
 
 const XBOX: &[CoreOption] = &[
-    opt("xemu_surface_scale", "Résolution interne", true, &[("1", "Origine"), ("2", "2x"), ("3", "3x"), ("4", "4x")]),
+    opt("xemu_surface_scale", "Résolution interne", true, &[
+        ("2", "2x (720p+)"), ("1", "1x (Origine)"), ("3", "3x (1440p)"), ("4", "4x (4K)"),
+    ]),
+    opt("xemu_texture_upscaling", "Filtrage des textures", false, &[
+        ("auto", "Comme le jeu"), ("nearest", "Net (image nette)"),
+    ]),
     opt("xemu_video_aspect", "Format demandé à la console", true, &[("4:3", "4:3"), ("16:9", "16:9")]),
     opt("xemu_anisotropic_filtering", "Netteté des textures au loin", false, &[("1", "Origine"), ("4", "4x"), ("16", "16x")]),
     opt("xemu_memory", "Mémoire", true, &[("64", "64 Mo"), ("128", "128 Mo")]),
@@ -142,6 +156,15 @@ const XBOX: &[CoreOption] = &[
 ];
 
 const WII: &[CoreOption] = &[
+    opt("dolphin_efb_scale", "Résolution interne", true, &[
+        ("2", "2x (720p)"), ("1", "1x (Origine)"), ("3", "3x (1080p)"), ("4", "4x (1440p)"), ("6", "6x (4K)"),
+    ]),
+    opt("dolphin_disable_copy_filter", "Image nette (retirer le flou TV)", true, &[
+        ("enabled", "Oui (image nette)"), ("disabled", "Non (flou d'origine)"),
+    ]),
+    opt("dolphin_force_texture_filtering_mode", "Filtrage des textures", true, &[
+        ("0", "Comme le jeu"), ("1", "Net (Nearest)"), ("2", "Lissé"),
+    ]),
     opt("dolphin_wiimote_default_device", "Manette", true, &[
         ("nunchuk", "Wiimote et Nunchuk"), ("upright", "Wiimote seule"), ("sideways", "Wiimote tenue à l'horizontale"),
         ("motionplus_nunchuk", "Wiimote Plus et Nunchuk"), ("motionplus", "Wiimote Plus"),
@@ -153,9 +176,6 @@ const WII: &[CoreOption] = &[
     ]),
     opt("dolphin_ir_offset", "Hauteur du pointeur", true, &[("10", "Normale"), ("16", "Plus haut"), ("22", "Très haut"), ("0", "Plus bas")]),
     TOUCH_PRESS,
-    opt("dolphin_efb_scale", "Résolution interne", true, &[
-        ("2", "720p"), ("1", "Origine"), ("3", "1080p"), ("4", "1440p"), ("6", "4K"),
-    ]),
     opt("dolphin_widescreen", "Format demandé à la console", true, &[("enabled", "16:9"), ("disabled", "4:3")]),
     opt("dolphin_shader_compilation_mode", "Préparation des effets graphiques", true, &[
         ("3", "Fluide (sans attendre)"), ("0", "Exacte (petites saccades)"), ("2", "Hybride (carte graphique puissante)"),
@@ -193,13 +213,15 @@ const SWITCH: &[CoreOption] = &[
         ("docked", "Station TV (Dockée)"), ("handheld", "Portable"),
     ]),
     opt("revo_switch_res", "Résolution interne", true, &[
-        ("3", "Origine (1x)"), ("5", "1,5x"), ("6", "2x"), ("7", "3x"), ("8", "4x"),
+        ("3", "1x (Origine)"), ("5", "1,5x (1080p)"), ("6", "2x (1440p)"), ("7", "3x (4K)"), ("8", "4x (5K)"),
     ]),
     ARROWS_STICK,
 ];
 
 const PS3: &[CoreOption] = &[
-    opt("rpcs3_resolution_scale", "Résolution interne", true, &[("100", "Origine (720p)"), ("150", "1080p"), ("200", "1440p"), ("300", "4K")]),
+    opt("rpcs3_resolution_scale", "Résolution interne", true, &[
+        ("100", "1x (720p)"), ("150", "1,5x (1080p)"), ("200", "2x (1440p)"), ("300", "3x (4K)"),
+    ]),
     opt("rpcs3_shader_mode", "Préparation des effets graphiques", true, &[
         ("async", "Fluide (sans attendre)"), ("async_interpreter", "Fluide et complète (carte puissante)"), ("sync", "Exacte (petites saccades)"),
     ]),
@@ -213,7 +235,9 @@ const PS3: &[CoreOption] = &[
 ];
 
 const XBOX_360: &[CoreOption] = &[
-    opt("xenia_draw_resolution_scale", "Résolution interne", true, &[("1", "Origine (720p)"), ("2", "1440p"), ("3", "4K")]),
+    opt("xenia_draw_resolution_scale", "Résolution interne", true, &[
+        ("1", "1x (720p)"), ("2", "2x (1440p)"), ("3", "3x (4K)"),
+    ]),
     opt("xenia_render_target_path", "Rendu", true, &[("performance", "Rapide"), ("accuracy", "Fidèle")]),
     opt("xenia_anisotropic_filtering", "Netteté des textures au loin", true, &[("-1", "Selon le jeu"), ("4", "Élevée")]),
     opt("xenia_unlock_framerate", "Images par seconde", true, &[("disabled", "Selon le jeu"), ("30to60", "Doubler les jeux à 30"), ("uncapped", "Sans limite")]),
@@ -222,6 +246,9 @@ const XBOX_360: &[CoreOption] = &[
 ];
 
 const BEETLE_PSX: &[CoreOption] = &[
+    opt("beetle_psx_internal_resolution", "Résolution interne", true, &[
+        ("2x", "2x (HD)"), ("1x(native)", "1x (Origine)"), ("4x", "4x (1080p)"), ("6x", "6x (1440p)"), ("8x", "8x (4K)"),
+    ]),
     opt("beetle_psx_dither_mode", "Tramage des couleurs", false, &[("1x(native)", "Comme la console"), ("disabled", "Non")]),
     opt("beetle_psx_cd_fastload", "Vitesse du lecteur CD", false, &[("2x(native)", "Origine"), ("4x", "Doublée"), ("8x", "Quadruplée")]),
     opt("beetle_psx_skip_bios", "Passer le logo PlayStation", true, OFF_ON),
@@ -345,7 +372,7 @@ const N64: &[CoreOption] = &[
 /// N64 par la carte graphique (GLideN64) : plus fin, un peu moins fidèle.
 const N64_HD: &[CoreOption] = &[
     opt("mupen64plus-43screensize", "Résolution interne", true, &[
-        ("1280x960", "HD"), ("640x480", "SD"), ("1920x1440", "Full HD"), ("2880x2160", "4K"),
+        ("1280x960", "2x (720p+)"), ("640x480", "1x (Origine)"), ("1440x1080", "3x (1080p)"), ("1920x1440", "4x (1440p)"), ("2880x2160", "6x (4K)"),
     ]),
     opt("mupen64plus-MultiSampling", "Lissage des contours", true, &[("0", "Non"), ("2", "2x"), ("4", "4x")]),
     opt("mupen64plus-BilinearMode", "Filtrage des textures", false, &[("3point", "Comme la console"), ("standard", "Lissé")]),
@@ -358,7 +385,13 @@ const N64_HD: &[CoreOption] = &[
 
 const GAMECUBE: &[CoreOption] = &[
     opt("dolphin_efb_scale", "Résolution interne", true, &[
-        ("2", "720p"), ("1", "Origine"), ("3", "1080p"), ("4", "1440p"), ("6", "4K"),
+        ("2", "2x (720p)"), ("1", "1x (Origine)"), ("3", "3x (1080p)"), ("4", "4x (1440p)"), ("6", "6x (4K)"),
+    ]),
+    opt("dolphin_disable_copy_filter", "Image nette (retirer le flou TV)", true, &[
+        ("enabled", "Oui (image nette)"), ("disabled", "Non (flou d'origine)"),
+    ]),
+    opt("dolphin_force_texture_filtering_mode", "Filtrage des textures", true, &[
+        ("0", "Comme le jeu"), ("1", "Net (Nearest)"), ("2", "Lissé"),
     ]),
     opt("dolphin_shader_compilation_mode", "Préparation des effets graphiques", true, &[
         ("3", "Fluide (sans attendre)"), ("0", "Exacte (petites saccades)"), ("2", "Hybride (carte graphique puissante)"),
@@ -454,7 +487,7 @@ const SATURN: &[CoreOption] = &[
 const DREAMCAST: &[CoreOption] = &[
     opt("reicast_region", "Région", true, &[("Europe", "Europe"), ("USA", "USA"), ("Japan", "Japon")]),
     opt("reicast_internal_resolution", "Résolution interne", true, &[
-        ("640x480", "Origine"), ("1280x960", "HD"), ("1920x1440", "Full HD"), ("2880x2160", "4K"),
+        ("1280x960", "2x (720p+)"), ("640x480", "1x (Origine)"), ("1440x1080", "3x (1080p)"), ("1920x1440", "4x (1440p)"), ("2880x2160", "6x (4K)"),
     ]),
     opt("reicast_cable_type", "Câble", true, &[
         ("TV (Composite)", "Composite"), ("TV (RGB)", "RGB"), ("VGA", "VGA"),
@@ -476,6 +509,12 @@ const PS1: &[CoreOption] = &[
 ];
 
 const PS2: &[CoreOption] = &[
+    opt("pcsx2_upscale_multiplier", "Résolution interne", true, &[
+        ("2x", "2x (720p+)"),
+        ("1x (Native)", "1x (Origine)"),
+        ("4x", "4x (1440p / 4K)"),
+        ("8x", "8x (8K)"),
+    ]),
     opt("pcsx2_renderer", "Rendu vidéo", true, &[
         ("OpenGL", "Carte graphique"),
         ("Software (SW)", "Processeur (exact, sans haute définition)"),
@@ -493,15 +532,9 @@ const PS2: &[CoreOption] = &[
         ("Disable Readbacks", "Sans lecture"),
         ("Unsynchronized", "Non synchronisée"),
     ]),
-    opt("pcsx2_upscale_multiplier", "Résolution interne", true, &[
-        ("2x", "2x"),
-        ("1x (Native)", "Origine"),
-        ("4x", "4x"),
-        ("8x", "8x"),
-    ]),
     opt("pcsx2_texture_filtering", "Filtrage des textures", false, &[
         ("Bilinear (PS2)", "PS2 d'origine"),
-        ("Nearest", "Net"),
+        ("Nearest", "Net (image nette)"),
         ("Bilinear (Forced)", "Lissé forcé"),
         ("Bilinear (Forced excluding sprite)", "Lissé (hors sprites)"),
     ]),
@@ -543,7 +576,9 @@ pub struct Engine {
 
 /// Moteur maison écrit en Rust (`native/moteur`).
 pub const RUST_ENGINE: &str = "revolation";
-/// Lanceur autonome Eglantine pour Nintendo Switch et Switch 2 (`cores/eglantine/`).
+/// Émulateur autonome Eden pour Nintendo Switch 1 (`cores/eden/`).
+pub const EDEN_ENGINE: &str = "eden";
+/// Lanceur autonome Eglantine pour Nintendo Switch 2 (`cores/eglantine/`).
 pub const EGLANTINE_ENGINE: &str = "eglantine";
 const OWN: Engine = Engine { file: RUST_ENGINE, label: "REVOLATION · Rust", badge: "REVOLATION RUST" };
 
@@ -566,7 +601,8 @@ pub fn engines(id: &str) -> &'static [Engine] {
         "gc" | "wii" => &[Engine { file: "dolphin", label: "", badge: "DOLPHIN" }],
         "ps3" => &[Engine { file: "rpcs3", label: "", badge: "RPCS3" }],
         "ps4" => &[Engine { file: "shadps4", label: "", badge: "SHADPS4" }],
-        "switch" | "switch2" => &[Engine { file: EGLANTINE_ENGINE, label: "", badge: "EGLANTINE" }],
+        "switch" => &[Engine { file: EDEN_ENGINE, label: "", badge: "EDEN" }],
+        "switch2" => &[Engine { file: EGLANTINE_ENGINE, label: "", badge: "EGLANTINE" }],
         "x360" => &[Engine { file: "xenia_edge", label: "", badge: "XENIA" }],
         "nds" => &[Engine { file: "melondsds", label: "", badge: "MELONDS" }],
         "3ds" => &[Engine { file: "azahar", label: "", badge: "AZAHAR" }],
@@ -634,7 +670,7 @@ mod tests {
     #[test]
     fn options_exist_in_cores() {
         for (id, dll) in crate::config::CONSOLE_IDS.iter().flat_map(|id| engines(id).iter().map(move |e| (id, e.file))) {
-            if dll == RUST_ENGINE || dll == EGLANTINE_ENGINE {
+            if dll == RUST_ENGINE || dll == EDEN_ENGINE || dll == EGLANTINE_ENGINE {
                 continue;
             }
             let path = crate::platform::core_file(dll);

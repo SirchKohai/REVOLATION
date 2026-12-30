@@ -1044,6 +1044,61 @@ pub fn import_pretendo_zip(archive: &Path) -> Result<(usize, usize), String> {
     Ok((ips_count, cia_count))
 }
 
+/// Identifiants officiels 3DS d'*Animal Crossing: New Leaf* et *Welcome amiibo* (JPN / USA / EUR / KOR).
+pub const ACNL_TITLE_IDS: &[u64] = &[
+    0x0004_0000_0008_6200,
+    0x0004_0000_0008_6300,
+    0x0004_0000_0008_6400,
+    0x0004_0000_0008_6500,
+    0x0004_0000_0019_8D00,
+    0x0004_0000_0019_8E00,
+    0x0004_0000_0019_8F00,
+    0x0004_0000_0019_9000,
+];
+
+pub fn is_acnl_title_id(id: u64) -> bool {
+    ACNL_TITLE_IDS.contains(&id)
+}
+
+/// Extrait l'identifiant (Title ID / Program ID) d'un jeu 3DS (`.3ds`, `.cci`, `.cxi`, `.cia`, `.app`).
+pub fn title_id(path: &Path) -> Option<u64> {
+    let mut f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    if size >= 0x200 {
+        let head = read_at(&mut f, 0, 0, 0x200, &None).ok()?;
+        if &head[0x100..0x104] == b"NCCH" {
+            return Some(u64::from_le_bytes(head[0x118..0x120].try_into().ok()?));
+        }
+        if &head[0x100..0x104] == b"NCSD" {
+            if let Some((start, _)) = partitions(&head).into_iter().next() {
+                if start + 0x200 <= size {
+                    if let Ok(phead) = read_at(&mut f, 0, start, 0x200, &None) {
+                        if &phead[0x100..0x104] == b"NCCH" {
+                            return Some(u64::from_le_bytes(phead[0x118..0x120].try_into().ok()?));
+                        }
+                    }
+                }
+            }
+            return Some(u64::from_le_bytes(head[0x108..0x110].try_into().ok()?));
+        }
+    }
+    if size >= 0x2040 {
+        let head = read_at(&mut f, 0, 0, 0x2020, &None).ok()?;
+        let (certs, ticket_len, tmd_len) = (le32(&head, 8), le32(&head, 12), le32(&head, 16));
+        if le32(&head, 0) == 0x2020 && certs + ticket_len + tmd_len <= size.min(16 << 20) {
+            let tmd_at = 0x2040 + certs.next_multiple_of(64) + ticket_len.next_multiple_of(64);
+            if tmd_at + tmd_len <= size {
+                let tmd = read_at(&mut f, 0, tmd_at, tmd_len as usize, &None).ok()?;
+                let body = signed_body(&tmd).ok()?;
+                if tmd.len() >= body + 0x54 {
+                    return Some(be::<8>(&tmd, body + 0x4C));
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[path = "n3ds_tests.rs"]
 mod tests;

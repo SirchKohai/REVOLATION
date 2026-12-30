@@ -21,7 +21,8 @@ const CORE_CREDITS: &[(&str, &str)] = &[
     ("PCSX ReARMed", "GPL v2"),
     ("PCSX2", "GPL"),
     ("shadPS4", "GPL v2+"),
-    ("Eglantine (Switch / Switch 2)", "GPL v3+"),
+    ("Eden (Switch)", "GPL v3+"),
+    ("Eglantine (Switch 2)", "GPL v3+"),
 ];
 
 fn heading(ui: &mut egui::Ui, text: &str) {
@@ -273,6 +274,9 @@ impl RevolationNativeApp {
     pub(super) fn open_settings(&mut self, console: Option<ConsoleCategory>, section: SettingsSection) {
         if let Some(cat) = console {
             self.sync_bios_folder_for(cat);
+        }
+        if section == SettingsSection::Audio {
+            self.audio_devices = crate::audio::NativeAudioEngine::list_output_devices();
         }
         self.settings_console = console;
         self.language_cache.0 = "";

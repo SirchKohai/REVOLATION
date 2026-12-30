@@ -183,12 +183,14 @@ pub struct Session {
 #[cfg(not(target_os = "android"))]
 impl Session {
     pub fn launch(
+        engine: crate::eglantine::SwitchEngine,
         rom: &Path,
         language_id: &str,
         docked: bool,
         res_setup: &str,
         muted: bool,
         volume: f32,
+        audio_device: &str,
         repaint: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
         let udp_sock = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("Socket manette UDP impossible : {e}"))?;
@@ -196,9 +198,9 @@ impl Session {
         let _ = udp_sock.set_read_timeout(Some(Duration::from_millis(8)));
 
         let vol_pct = if muted { 0 } else { (volume * 100.0).round().clamp(0.0, 100.0) as u8 };
-        crate::eglantine::sync_config_with_udp(language_id, docked, res_setup, vol_pct, Some(udp_port));
+        crate::eglantine::sync_config_with_options(engine, language_id, docked, res_setup, vol_pct, audio_device, Some(udp_port));
 
-        let child = crate::eglantine::spawn_embedded_process(rom)?;
+        let child = crate::eglantine::spawn_embedded_process(engine, rom)?;
         let pid = child.id();
 
         #[cfg(windows)]
@@ -940,7 +942,7 @@ mod platform_win {
                     if start.elapsed() > Duration::from_secs(15) {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(4));
+                    thread::sleep(Duration::from_millis(1));
                     continue;
                 }
             }
@@ -1038,7 +1040,7 @@ mod tests {
         if !rom.is_file() {
             return;
         }
-        let mut sess = Session::launch(rom, "french", true, "3", true, 0.0, || {}).expect("launch eglantine");
+        let mut sess = Session::launch(crate::eglantine::SwitchEngine::Eglantine, rom, "french", true, "3", true, 0.0, "", || {}).expect("launch eglantine");
         let mut buf = Vec::new();
         let start = Instant::now();
         let mut frames = 0usize;
