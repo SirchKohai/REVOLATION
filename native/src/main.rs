@@ -23,6 +23,7 @@ mod racheevos;
 mod region;
 mod themes;
 mod ui;
+mod updater;
 
 #[cfg(not(target_os = "android"))]
 use {eframe::egui, std::sync::Arc};

@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: Version de REVOLATION
-      description: Ex. Ver 2.0.0.1 (Bêta Windows x64)
-      value: "Ver 2.0.0.1"
+      description: Ex. Ver 2.0.0.2 (Bêta Windows x64)
+      value: "Ver 2.0.0.2"
     validations:
       required: true
   - type: dropdown

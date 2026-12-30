@@ -108,6 +108,26 @@ impl RevolationNativeApp {
                 }
             }
 
+            if let crate::updater::AppUpdateState::Available(info) = self.app_update_snapshot() {
+                if self.settings.ignored_update_tag != info.tag {
+                    ui.add_space(8.0);
+                    let upd = ui.add(
+                        egui::Button::new(RichText::new(format!("⬇ MàJ {}", info.tag)).size(13.0).strong().color(ACCENT_OK))
+                            .fill(pill)
+                            .stroke(Stroke::new(1.2_f32, ACCENT_OK))
+                            .rounding(Rounding::same(22.0))
+                            .min_size(Vec2::new(116.0, 44.0)),
+                    );
+                    if upd.hovered() {
+                        self.frame_hover_id = Some(upd.id);
+                    }
+                    if upd.on_hover_text("Nouvelle version disponible sur GitHub").clicked() {
+                        self.bgm.play_press();
+                        self.update_modal_open = true;
+                    }
+                }
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let initial = self.display_name().chars().next().unwrap_or('R').to_uppercase().to_string();
                 let (rect, menu) = ui.allocate_exact_size(Vec2::new(118.0, 44.0), egui::Sense::click());
@@ -251,6 +271,9 @@ impl RevolationNativeApp {
     }
 
     pub(super) fn open_settings(&mut self, console: Option<ConsoleCategory>, section: SettingsSection) {
+        if let Some(cat) = console {
+            self.sync_bios_folder_for(cat);
+        }
         self.settings_console = console;
         self.language_cache.0 = "";
         self.settings_section = section;
@@ -280,7 +303,7 @@ impl RevolationNativeApp {
                     (SettingsSection::Engine, "Image et moteur"),
                     (SettingsSection::Controls, "Touches"),
                 ];
-                if !cat.bios_specs().is_empty() {
+                if !cat.bios_specs().is_empty() || matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
                     v.push((SettingsSection::Bios, "BIOS"));
                 }
                 v.push((SettingsSection::Folders, "Dossiers de jeux"));
@@ -355,6 +378,11 @@ impl RevolationNativeApp {
                         }
                         if resp.clicked() {
                             self.bgm.play_press();
+                            if sec == SettingsSection::Bios {
+                                if let Some(cat) = self.settings_console {
+                                    self.sync_bios_folder_for(cat);
+                                }
+                            }
                             self.settings_section = sec;
                             self.remapping = None;
                         }
@@ -527,6 +555,53 @@ impl RevolationNativeApp {
                 .color(TEXT_MUTED),
             );
         }
+
+        heading(ui, "Mises à jour (GitHub)");
+        let mut auto_upd = self.settings.check_updates_on_startup;
+        if ui.checkbox(&mut auto_upd, "Vérifier les mises à jour sur GitHub au démarrage").changed() {
+            self.bgm.play_press();
+            self.settings.check_updates_on_startup = auto_upd;
+            self.settings.save();
+        }
+        ui.add_space(4.0);
+        let upd_state = self.app_update_snapshot();
+        let busy = matches!(
+            upd_state,
+            crate::updater::AppUpdateState::Checking | crate::updater::AppUpdateState::Downloading(..)
+        );
+        ui.horizontal_wrapped(|ui| {
+            let c = ui.ctx().clone();
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(RichText::new("Vérifier maintenant").size(12.5).strong().color(ON_ACCENT))
+                        .fill(accent())
+                        .rounding(Rounding::same(10.0))
+                        .min_size(Vec2::new(150.0, 32.0)),
+                )
+                .clicked()
+            {
+                self.bgm.play_press();
+                self.start_app_update_check(&c, true);
+            }
+            match &upd_state {
+                crate::updater::AppUpdateState::Checking => {
+                    ui.label(RichText::new("Recherche sur GitHub…").size(12.0).color(TEXT_MUTED));
+                }
+                crate::updater::AppUpdateState::UpToDate(v) => {
+                    ui.label(RichText::new(format!("À jour (Ver {v}).")).size(12.0).color(ACCENT_OK));
+                }
+                crate::updater::AppUpdateState::Available(info) => {
+                    if chip(ui, &format!("Voir {}", info.title), true, ACCENT_OK).clicked() {
+                        self.bgm.play_press();
+                        self.update_modal_open = true;
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new(format!("Version actuelle : Ver {}", APP_VERSION)).size(12.0).color(TEXT_MUTED));
+                }
+            }
+        });
     }
 
     fn render_settings_engine(&mut self, ui: &mut egui::Ui, cat: ConsoleCategory) {
@@ -845,7 +920,170 @@ impl RevolationNativeApp {
                     .size(10.5)
                     .color(TEXT_MUTED),
             );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let c = ui.ctx().clone();
+                let st = self.app_update_snapshot();
+                let checking = matches!(st, crate::updater::AppUpdateState::Checking);
+                if ui
+                    .add_enabled(
+                        !checking,
+                        egui::Button::new(RichText::new("Vérifier les mises à jour").size(12.0).strong().color(ON_ACCENT))
+                            .fill(accent())
+                            .rounding(Rounding::same(10.0))
+                            .min_size(Vec2::new(165.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.bgm.play_press();
+                    self.start_app_update_check(&c, true);
+                }
+                if chip(ui, "GitHub", false, accent2()).clicked() {
+                    self.bgm.play_press();
+                    crate::platform::open_url("https://github.com/SirchKohai/REVOLATION");
+                }
+                match &st {
+                    crate::updater::AppUpdateState::Available(info) => {
+                        if chip(ui, &format!("⬇ {}", info.title), true, ACCENT_OK).clicked() {
+                            self.bgm.play_press();
+                            self.about_open = false;
+                            self.update_modal_open = true;
+                        }
+                    }
+                    crate::updater::AppUpdateState::UpToDate(v) => {
+                        ui.label(RichText::new(format!("À jour (Ver {v})")).size(11.5).color(ACCENT_OK));
+                    }
+                    crate::updater::AppUpdateState::Checking => {
+                        ui.label(RichText::new("Vérification…").size(11.5).color(TEXT_MUTED));
+                    }
+                    _ => {}
+                }
+            });
         });
+    }
+
+    pub(super) fn render_update_modal(&mut self, ctx: &egui::Context) {
+        if !self.update_modal_open {
+            return;
+        }
+        let st = self.app_update_snapshot();
+        if !matches!(
+            st,
+            crate::updater::AppUpdateState::Available(..) | crate::updater::AppUpdateState::Downloading(..)
+        ) {
+            self.update_modal_open = false;
+            return;
+        }
+        if backdrop(ctx, "update_modal_bg", 170) && !matches!(st, crate::updater::AppUpdateState::Downloading(..)) {
+            self.update_modal_open = false;
+        }
+        egui::Area::new(egui::Id::new("update_modal_panel"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(Color32::from_rgb(15, 19, 32))
+                    .stroke(Stroke::new(1.2_f32, ACCENT_OK))
+                    .rounding(Rounding::same(22.0))
+                    .inner_margin(24.0)
+                    .show(ui, |ui| {
+                        ui.set_width(500.0);
+                        match &st {
+                            crate::updater::AppUpdateState::Available(info) => {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new("Mise à jour disponible").size(19.0).strong().color(Color32::WHITE));
+                                        let kind = if info.prerelease { "Bêta" } else { "Officielle" };
+                                        ui.label(
+                                            RichText::new(format!("Ver {}  →  {} ({kind})", APP_VERSION, info.title))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(ACCENT_OK),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                        if close_button(ui).clicked() {
+                                            self.bgm.play_press();
+                                            self.update_modal_open = false;
+                                        }
+                                    });
+                                });
+                                ui.add_space(10.0);
+                                if !info.body.trim().is_empty() {
+                                    egui::Frame::none()
+                                        .fill(BG_CARD)
+                                        .stroke(Stroke::new(1.0_f32, LINE_SUBTLE))
+                                        .rounding(Rounding::same(12.0))
+                                        .inner_margin(12.0)
+                                        .show(ui, |ui| {
+                                            egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                                                ui.label(RichText::new(info.body.trim()).size(12.0).color(TEXT_MAIN));
+                                            });
+                                        });
+                                    ui.add_space(12.0);
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if info.can_auto_install() {
+                                        let c = ui.ctx().clone();
+                                        let sz_txt = if info.asset_size > 0 {
+                                            format!("Télécharger et installer ({} Mo)", (info.asset_size >> 20).max(1))
+                                        } else {
+                                            "Télécharger et installer".into()
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(RichText::new(sz_txt).size(13.0).strong().color(ON_ACCENT))
+                                                    .fill(ACCENT_OK)
+                                                    .rounding(Rounding::same(10.0))
+                                                    .min_size(Vec2::new(220.0, 34.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.bgm.play_press();
+                                            self.app_update = Some(crate::updater::install_update(
+                                                info.clone(),
+                                                move || c.request_repaint(),
+                                            ));
+                                        }
+                                    } else if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("Télécharger la mise à jour").size(13.0).strong().color(ON_ACCENT))
+                                                .fill(ACCENT_OK)
+                                                .rounding(Rounding::same(10.0))
+                                                .min_size(Vec2::new(205.0, 34.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.bgm.play_press();
+                                        crate::platform::open_url(&info.download_url);
+                                    }
+                                    if chip(ui, "Voir sur GitHub", false, accent2()).clicked() {
+                                        self.bgm.play_press();
+                                        crate::platform::open_url(&info.html_url);
+                                    }
+                                    if chip(ui, "Plus tard", false, TEXT_MUTED).clicked() {
+                                        self.bgm.play_press();
+                                        self.update_modal_open = false;
+                                    }
+                                    if chip(ui, "Ignorer cette version", false, ACCENT_GOLD).clicked() {
+                                        self.bgm.play_press();
+                                        self.settings.ignored_update_tag = info.tag.clone();
+                                        self.settings.save();
+                                        self.update_modal_open = false;
+                                    }
+                                });
+                            }
+                            crate::updater::AppUpdateState::Downloading(frac, msg) => {
+                                ui.label(RichText::new("Installation de la mise à jour…").size(18.0).strong().color(Color32::WHITE));
+                                ui.add_space(10.0);
+                                ui.add(egui::ProgressBar::new(*frac).desired_width(450.0).fill(ACCENT_OK).text(msg));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Tes jeux, sauvegardes, BIOS et réglages seront conservés.").size(11.5).color(TEXT_MUTED));
+                            }
+                            _ => {}
+                        }
+                    });
+            });
     }
 }
 

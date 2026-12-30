@@ -934,6 +934,17 @@ pub struct LibretroCore {
     loaded: bool,
 }
 
+fn load_core_library(dll_path: &Path) -> Result<Library, libloading::Error> {
+    #[cfg(windows)]
+    {
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1100)
+        if let Ok(lib) = unsafe { libloading::os::windows::Library::load_with_flags(dll_path, 0x0000_1100) } {
+            return Ok(Library::from(lib));
+        }
+    }
+    unsafe { Library::new(dll_path) }
+}
+
 impl LibretroCore {
     #[cfg(test)]
     pub fn load(dll_path: &Path, rom_path: &Path) -> Result<Self, String> {
@@ -978,7 +989,7 @@ impl LibretroCore {
         }
 
         unsafe {
-            let lib = Library::new(dll_path)
+            let lib = load_core_library(dll_path)
                 .map_err(|e| format!("Chargement DLL {} impossible: {}", dll_path.display(), e))?;
 
             // Lire les infos du coeur

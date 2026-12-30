@@ -140,10 +140,10 @@ impl MenuBgmPlayer {
         let _ = self.tx.send(BgmCmd::FadeOutForExit);
     }
 
-    /// Joue le son de navigation `mouseover.ogg` (avec anti-spam 55 ms).
+    /// Joue le son de navigation `mouseover.ogg` (avec anti-spam 90 ms).
     pub fn play_hover(&self) {
         if let Ok(mut last) = self.last_hover_at.lock() {
-            if last.elapsed() < Duration::from_millis(55) {
+            if last.elapsed() < Duration::from_millis(90) {
                 return;
             }
             *last = Instant::now();
@@ -400,7 +400,8 @@ fn bgm_worker_loop(
                             if let Some(ref sfx) = sfx_hover {
                                 if let Ok(sfx_sink) = Sink::try_new(&stream_handle) {
                                     let buf = SamplesBuffer::new(sfx.channels, sfx.sample_rate, sfx.samples.clone());
-                                    sfx_sink.set_volume((sfx_volume * 0.85).clamp(0.0, 1.0));
+                                    let eff = sfx_volume.clamp(0.0, 1.0).powf(1.6);
+                                    sfx_sink.set_volume((eff * 0.32).clamp(0.0, 1.0));
                                     sfx_sink.append(buf);
                                     sfx_sink.detach();
                                 }
@@ -413,7 +414,8 @@ fn bgm_worker_loop(
                             if let Some(ref sfx) = sfx_press {
                                 if let Ok(sfx_sink) = Sink::try_new(&stream_handle) {
                                     let buf = SamplesBuffer::new(sfx.channels, sfx.sample_rate, sfx.samples.clone());
-                                    sfx_sink.set_volume((sfx_volume * 1.05).clamp(0.0, 1.0));
+                                    let eff = sfx_volume.clamp(0.0, 1.0).powf(1.6);
+                                    sfx_sink.set_volume((eff * 0.48).clamp(0.0, 1.0));
                                     sfx_sink.append(buf);
                                     sfx_sink.detach();
                                 }

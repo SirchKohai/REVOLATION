@@ -51,6 +51,26 @@ pub fn open_folder(dir: &Path) {
     let _ = std::process::Command::new(cmd).arg(dir).spawn();
 }
 
+pub fn open_url(url: &str) {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = std::process::Command::new(cmd).arg(trimmed).spawn();
+    }
+}
+
 /// Résolution physique de l'écran principal (en pixels), si disponible.
 pub fn primary_monitor_size() -> Option<(u32, u32)> {
     #[cfg(windows)]

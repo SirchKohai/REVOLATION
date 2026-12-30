@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "REVOLATION";
 pub const APP_AUTHOR: &str = "KSSOSCorp";
-pub const APP_VERSION: &str = "2.0.0.1";
+pub const APP_VERSION: &str = "2.0.0.2";
 
 #[derive(Clone, Debug)]
 pub struct DmgPalette {
@@ -166,6 +166,11 @@ pub fn console_params_dir(sub: &str) -> PathBuf {
     project_root().join("Parametres").join(brand).join(folder)
 }
 
+pub fn console_bios_dir(sub: &str) -> PathBuf {
+    let (brand, folder) = console_brand_and_folder(sub);
+    project_root().join("bios").join(brand).join(folder)
+}
+
 pub fn gb_roms_dir() -> PathBuf {
     console_roms_dir("gb")
 }
@@ -217,6 +222,7 @@ pub const CONSOLE_IDS: &[&str] = &[
 pub fn ensure_dirs() {
     for d in [
         cores_dir(),
+        bios_dir(),
         saves_dir(),
         covers_dir(),
         music_dir(),
@@ -230,6 +236,33 @@ pub fn ensure_dirs() {
         let _ = fs::create_dir_all(console_roms_dir(sub));
         let _ = fs::create_dir_all(console_saves_dir(sub));
         let _ = fs::create_dir_all(console_params_dir(sub));
+        if matches!(
+            *sub,
+            "gb" | "gbc" | "nes" | "gba" | "sms" | "gg" | "mcd" | "saturn" | "dc" | "gc" | "nds" | "3ds" | "switch"
+                | "switch2" | "ps1" | "ps2" | "ps3" | "ps4" | "psvita" | "xbox"
+        ) {
+            let _ = fs::create_dir_all(console_bios_dir(sub));
+        }
+    }
+    for sub in ["switch", "switch2"] {
+        let b = console_bios_dir(sub);
+        let _ = fs::create_dir_all(b.join("keys"));
+        let _ = fs::create_dir_all(b.join("firmware"));
+    }
+    let egl_bak = console_params_dir("switch").join("eglantine");
+    let _ = fs::create_dir_all(egl_bak.join("keys"));
+    let _ = fs::create_dir_all(egl_bak.join("nand/system/Contents/registered"));
+    #[cfg(not(target_os = "android"))]
+    {
+        let egl_user = cores_dir().join("eglantine/user");
+        if cores_dir().join("eglantine").is_dir() {
+            let _ = fs::create_dir_all(egl_user.join("keys"));
+            let _ = fs::create_dir_all(egl_user.join("config"));
+            let _ = fs::create_dir_all(egl_user.join("nand/system/Contents/registered"));
+            let _ = fs::create_dir_all(egl_user.join("nand/user/save"));
+            let _ = fs::create_dir_all(egl_user.join("sdmc"));
+            let _ = fs::create_dir_all(egl_user.join("tas"));
+        }
     }
 }
 
@@ -392,6 +425,10 @@ fn first_format() -> u32 {
     0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Place prise par l'application à l'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -488,6 +525,10 @@ pub struct AppSettings {
     pub ra_username: String,
     pub ra_api_key: String,
     pub ra_token: String,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub ignored_update_tag: String,
     pub recent_roms: Vec<String>,
     pub rom_folders: Vec<String>,
     pub console_folders: HashMap<String, Vec<String>>,
@@ -519,7 +560,7 @@ impl Default for AppSettings {
             bgm_volume: 0.38,
             bgm_track: "auto".to_string(),
             ui_sfx_enabled: true,
-            ui_sfx_volume: 0.26,
+            ui_sfx_volume: 0.12,
             rewind_enabled: true,
             turbo_multiplier: 4,
             turbo_fps: TurboFps::Auto,
@@ -529,6 +570,8 @@ impl Default for AppSettings {
             ra_username: String::new(),
             ra_api_key: String::new(),
             ra_token: String::new(),
+            check_updates_on_startup: true,
+            ignored_update_tag: String::new(),
             recent_roms: Vec::new(),
             rom_folders: Vec::new(),
             console_folders: HashMap::new(),

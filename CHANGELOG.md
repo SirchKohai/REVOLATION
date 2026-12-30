@@ -1,5 +1,11 @@
 # Changelog — REVOLATION
 
+## Ver 2.0.0.2 (2026) — Bêta 2 · Édition KSSOSCorp
+
+- **Mises à jour GitHub automatiques** : vérification asynchrone des nouvelles versions (`SirchKohai/REVOLATION`) au démarrage et depuis **À propos** / **Paramètres › Affichage**, avec fenêtre de notes, lien de téléchargement ou installation automatique pour les paquets `.zip`/`.exe`.
+- **Nintendo Switch & Switch 2 (BIOS & stabilité)** : onglet **BIOS** désormais affiché dans les paramètres Switch/Switch 2 (`prod.keys`, `title.keys`, `.zip`, `.nca`), création et synchronisation automatique de l'arborescence `bios/`, chargement sécurisé des DLLs runtime dans `cores/` et diagnostics de fermeture Eglantine détaillés.
+- **Audio interface adouci** : baisse du volume par défaut des bruitages UI (`12 %`), courbe d'atténuation douce et anti-spam renforcé tout en conservant la musique des menus.
+
 ## Ver 2.0.0.1 (2026) — Première Bêta Publique · Édition KSSOSCorp
 
 > **Format de version** : `2` (projets) · `0` (mise à jour publique) · `0` (petit correctif) · `1` (version bêta).

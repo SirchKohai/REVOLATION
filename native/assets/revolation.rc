@@ -1,7 +1,7 @@
 1 ICON "revolation.ico"
 1 VERSIONINFO
-FILEVERSION 2,0,0,1
-PRODUCTVERSION 2,0,0,1
+FILEVERSION 2,0,0,2
+PRODUCTVERSION 2,0,0,2
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -11,10 +11,10 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "KssosCORP"
       VALUE "FileDescription", "REVOLATION"
-      VALUE "FileVersion", "2.0.0.1"
+      VALUE "FileVersion", "2.0.0.2"
       VALUE "OriginalFilename", "REVOLATION.exe"
       VALUE "ProductName", "REVOLATION"
-      VALUE "ProductVersion", "2.0.0.1"
+      VALUE "ProductVersion", "2.0.0.2"
     END
   END
   BLOCK "VarFileInfo"

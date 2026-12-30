@@ -316,8 +316,8 @@ impl Session {
         Some((g.0.width, g.0.height))
     }
 
-    pub fn try_wait(&mut self) -> Option<bool> {
-        self.child.try_wait().ok().flatten().map(|s| s.success())
+    pub fn try_wait_code(&mut self) -> Option<(bool, Option<i32>)> {
+        self.child.try_wait().ok().flatten().map(|s| (s.success(), s.code()))
     }
 }
 
@@ -380,7 +380,7 @@ fn run_udp_server(
                         let st = if paused.load(Ordering::Acquire) {
                             DsuPadState::default()
                         } else {
-                            *pad_state.lock().unwrap()
+                            *pad_state.lock().unwrap_or_else(|e| e.into_inner())
                         };
                         counter = counter.wrapping_add(1);
                         let pkt = pad_data_packet(st, counter, start.elapsed().as_micros() as u64);
@@ -398,7 +398,7 @@ fn run_udp_server(
         let st = if paused.load(Ordering::Acquire) {
             DsuPadState::default()
         } else {
-            *pad_state.lock().unwrap()
+            *pad_state.lock().unwrap_or_else(|e| e.into_inner())
         };
         if st != last_state || last_send.elapsed() >= Duration::from_millis(8) {
             counter = counter.wrapping_add(1);

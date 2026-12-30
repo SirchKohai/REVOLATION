@@ -4,8 +4,8 @@ use crate::background::Background;
 use crate::badges::BadgeStore;
 use crate::bgm::MenuBgmPlayer;
 use crate::config::{
-    console_params_dir, console_roms_dir, ensure_dirs, AppSettings, ScreenMode, APP_AUTHOR, APP_VERSION,
-    ASPECT_RATIOS, DMG_PALETTES, VIDEO_FILTERS,
+    bios_dir, console_bios_dir, console_params_dir, console_roms_dir, ensure_dirs, AppSettings, ScreenMode, APP_AUTHOR,
+    APP_VERSION, ASPECT_RATIOS, DMG_PALETTES, VIDEO_FILTERS,
 };
 use crate::core::libretro::{
     configure_gambatte_link, LibretroCore, PadInput, JOYPAD_A, JOYPAD_B, JOYPAD_DOWN, JOYPAD_L, JOYPAD_LEFT,
@@ -870,6 +870,7 @@ impl ConsoleCategory {
             ConsoleCategory::PsVita => "vita3k",
             ConsoleCategory::Xbox => "xemu",
             ConsoleCategory::Nintendo3ds => "azahar/sysdata",
+            ConsoleCategory::Switch | ConsoleCategory::Switch2 => "eglantine/keys",
             _ => "",
         }
     }
@@ -1028,6 +1029,11 @@ pub struct RevolationNativeApp {
     /// État de la recherche ou du téléchargement de mise à jour Eglantine.
     eglantine_update: Option<std::sync::Arc<std::sync::Mutex<crate::eglantine::UpdateState>>>,
     eglantine_use_pgo: bool,
+    /// Vérification et téléchargement des mises à jour REVOLATION sur GitHub.
+    app_update: Option<std::sync::Arc<std::sync::Mutex<crate::updater::AppUpdateState>>>,
+    update_modal_open: bool,
+    update_notified_tag: String,
+    update_manual: bool,
     /// Session Eglantine intégrée à l'écran de jeu REVOLATION (Switch / Switch 2).
     #[cfg(not(target_os = "android"))]
     eglantine_session: Option<crate::eglantine_host::Session>,
@@ -1171,6 +1177,7 @@ pub struct RevolationNativeApp {
 impl RevolationNativeApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         ensure_dirs();
+        ALL_CONSOLES.iter().for_each(|&c| Self::sync_bios_folder_static(c));
         let settings = AppSettings::load();
         let lossless_install = crate::lossless::detect(&settings.lossless_path);
         let audio = NativeAudioEngine::new(settings.volume, settings.muted);
@@ -1214,6 +1221,20 @@ impl RevolationNativeApp {
             s.interaction.selectable_labels = false;
         });
 
+        let initial_app_update = if !cfg!(feature = "uitest") && settings.check_updates_on_startup {
+            #[cfg(not(target_os = "android"))]
+            {
+                let c = cc.egui_ctx.clone();
+                Some(crate::updater::check_updates(APP_VERSION.to_string(), false, move || c.request_repaint()))
+            }
+            #[cfg(target_os = "android")]
+            {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut app = Self {
             settings,
             audio,
@@ -1233,6 +1254,10 @@ impl RevolationNativeApp {
             switch_installer: None,
             eglantine_update: None,
             eglantine_use_pgo: true,
+            app_update: initial_app_update,
+            update_modal_open: false,
+            update_notified_tag: String::new(),
+            update_manual: false,
             #[cfg(not(target_os = "android"))]
             eglantine_session: None,
             eglantine_title: String::new(),
@@ -2097,6 +2122,63 @@ impl RevolationNativeApp {
         }
     }
 
+    fn start_app_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        let c = ctx.clone();
+        self.update_manual = manual;
+        if manual {
+            self.update_notified_tag.clear();
+        }
+        self.app_update = Some(crate::updater::check_updates(APP_VERSION.to_string(), manual, move || c.request_repaint()));
+    }
+
+    fn app_update_snapshot(&self) -> crate::updater::AppUpdateState {
+        self.app_update
+            .as_ref()
+            .and_then(|s| s.lock().ok())
+            .map(|g| g.clone())
+            .unwrap_or(crate::updater::AppUpdateState::Idle)
+    }
+
+    fn poll_app_update(&mut self, ctx: &egui::Context) {
+        let state = self.app_update_snapshot();
+        match state {
+            crate::updater::AppUpdateState::Checking | crate::updater::AppUpdateState::Downloading(..) => {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+            crate::updater::AppUpdateState::Available(info) => {
+                let ignored = !self.update_manual && self.settings.ignored_update_tag == info.tag;
+                if !ignored && self.update_notified_tag != info.tag {
+                    self.update_notified_tag = info.tag.clone();
+                    if self.update_manual {
+                        self.update_manual = false;
+                        self.about_open = false;
+                        self.update_modal_open = true;
+                    } else {
+                        self.toast(format!("Mise à jour GitHub disponible : {} !", info.title), ACCENT_OK);
+                    }
+                }
+            }
+            crate::updater::AppUpdateState::UpToDate(ver) if self.update_manual => {
+                self.update_manual = false;
+                self.toast(format!("REVOLATION est à jour (Ver {ver})."), ACCENT_OK);
+            }
+            crate::updater::AppUpdateState::ReadyToRestart(_) => {
+                self.update_modal_open = false;
+                self.begin_closing();
+            }
+            crate::updater::AppUpdateState::Failed(err) => {
+                if self.update_manual {
+                    self.update_manual = false;
+                    self.toast(err, ACCENT_RED);
+                }
+                self.app_update = Some(std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::updater::AppUpdateState::Idle,
+                )));
+            }
+            _ => {}
+        }
+    }
+
     fn pick_custom_cover_for(&mut self, console_id: &str, rom: &Path) {
         let what = PickFor::Cover(console_id.to_string(), rom.to_path_buf());
         self.pick("Choisir une jaquette personnalisée", &["png", "jpg", "jpeg", "webp"], false, what);
@@ -2291,6 +2373,7 @@ impl RevolationNativeApp {
         if !self.system_ready(cat) {
             return;
         }
+        self.sync_bios_folder_for(cat);
         if self.game_launch_intro.is_none() {
             self.bgm.play_press();
         }
@@ -2928,7 +3011,7 @@ impl RevolationNativeApp {
         if self.eglantine_session.is_some() {
             self.last_tick_time = Instant::now();
             let pad = if idle { PadInput::default() } else { self.build_pad(ctx) };
-            let mut exited = None;
+            let mut exited: Option<(bool, Option<i32>)> = None;
             let mut new_frame: Option<(u32, u32)> = None;
             let muted = self.settings.muted || idle;
             let volume = self.settings.volume;
@@ -2936,13 +3019,14 @@ impl RevolationNativeApp {
                 session.set_paused(idle);
                 session.set_audio(muted, volume);
                 session.send_pad(&pad);
-                if let Some(ok) = session.try_wait() {
-                    exited = Some(ok);
+                if let Some(res) = session.try_wait_code() {
+                    exited = Some(res);
                 } else {
                     new_frame = session.take_frame(&mut self.hosted_frame_buf);
                 }
             }
-            if let Some(ok) = exited {
+            if let Some((ok, code)) = exited {
+                let console = self.active_play_console;
                 self.eglantine_session = None;
                 self.eglantine_title.clear();
                 self.frame_tex = None;
@@ -2951,7 +3035,20 @@ impl RevolationNativeApp {
                 self.bgm.set_in_game(false);
                 self.refresh_roms();
                 if !ok {
-                    self.toast("Eglantine s'est fermé. Vérifie tes clés (prod.keys) ou ton pilote Vulkan.", ACCENT_RED);
+                    if code == Some(-1073741515) {
+                        self.toast(
+                            "Il manque Visual C++ Runtime (lance cores/eglantine/vc_redist.x64.exe).",
+                            ACCENT_RED,
+                        );
+                    } else if let Some(err) = crate::eglantine::last_log_error() {
+                        let low = err.to_ascii_lowercase();
+                        if low.contains("key") || low.contains("decrypt") || low.contains("firmware") {
+                            self.open_settings(Some(console), SettingsSection::Bios);
+                        }
+                        self.toast(format!("Eglantine s'est arrêté : {err}"), ACCENT_RED);
+                    } else {
+                        self.toast("Eglantine s'est fermé. Vérifie tes clés (prod.keys), le firmware ou ton pilote Vulkan.", ACCENT_RED);
+                    }
                 }
                 return;
             }
@@ -3871,10 +3968,102 @@ impl RevolationNativeApp {
         }
     }
 
+    /// Copie vers `Parametres/` (et `eglantine/user/`) les BIOS/clés éventuellement déposés dans `bios/`.
+    fn sync_bios_folder_static(cat: ConsoleCategory) {
+        if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
+            #[cfg(not(target_os = "android"))]
+            crate::eglantine::sync_system_files();
+            return;
+        }
+        let bios_base = console_bios_dir(cat.id());
+        let bios_root = bios_dir();
+        if cat == ConsoleCategory::Nintendo3ds {
+            let mut imported = false;
+            for dir in [&bios_base, &bios_base.join("sysdata"), &bios_base.join("azahar/sysdata")] {
+                if let Ok(rd) = fs::read_dir(dir) {
+                    for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+                        if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                            let rel = n3ds::classify_system_rel(fname).unwrap_or_else(|| format!("sysdata/{fname}"));
+                            if !n3ds::system_file_installed(&rel) && n3ds::import_system_file(&p, &rel).is_ok() {
+                                imported = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if imported {
+                n3ds::sync_azahar_files(None);
+            }
+            return;
+        }
+        let params_base = console_params_dir(cat.id());
+        let specs = cat.bios_specs();
+        for spec in specs {
+            let target_dir = if spec.sub_dir.is_empty() {
+                params_base.clone()
+            } else {
+                params_base.join(spec.sub_dir)
+            };
+            let _ = fs::create_dir_all(&target_dir);
+            if spec.file_name == "*.bin" {
+                for src_dir in [&bios_base, &bios_root] {
+                    if let Ok(rd) = fs::read_dir(src_dir) {
+                        for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+                            if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                                if matches!(ext.to_ascii_lowercase().as_str(), "bin" | "rom" | "bios")
+                                    && fs::metadata(&p).map(|m| m.len() >= 16 * 1024).unwrap_or(false)
+                                {
+                                    if let Some(fname) = p.file_name() {
+                                        let dst = target_dir.join(fname);
+                                        if !dst.exists() {
+                                            let _ = fs::copy(&p, &dst);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let dst = target_dir.join(spec.file_name);
+            if dst.exists() {
+                continue;
+            }
+            let mut candidates = vec![bios_base.join(spec.file_name), bios_root.join(spec.file_name)];
+            if !spec.sub_dir.is_empty() {
+                candidates.insert(0, bios_base.join(spec.sub_dir).join(spec.file_name));
+            }
+            for src in candidates {
+                if src.is_file() && fs::copy(&src, &dst).is_ok() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn sync_bios_folder_for(&self, cat: ConsoleCategory) {
+        Self::sync_bios_folder_static(cat);
+    }
+
     fn render_settings_bios(&mut self, ui: &mut egui::Ui, cat: ConsoleCategory) {
         let (accent_c, _) = cat.glow_colors();
-        let base_dir = console_params_dir(cat.id());
+        let is_switch = matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2);
+        let base_dir = if is_switch {
+            #[cfg(not(target_os = "android"))]
+            {
+                crate::eglantine::backup_params_dir().join("keys")
+            }
+            #[cfg(target_os = "android")]
+            {
+                console_params_dir(cat.id())
+            }
+        } else {
+            console_params_dir(cat.id())
+        };
+        let bios_folder = console_bios_dir(cat.id());
         let _ = fs::create_dir_all(&base_dir);
+        let _ = fs::create_dir_all(&bios_folder);
 
         ui.label(RichText::new("BIOS et firmwares").size(18.0).strong().color(accent_c));
         ui.label(
@@ -3896,7 +4085,8 @@ impl RevolationNativeApp {
                     ui.label(RichText::new(format!("· {}", self.engine_badge(cat))).size(12.0).color(accent_c));
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("Dossier : {}", base_dir.display())).monospace().size(11.0).color(TEXT_MUTED));
+                ui.label(RichText::new(format!("Dossier actif : {}", base_dir.display())).monospace().size(11.0).color(TEXT_MUTED));
+                ui.label(RichText::new(format!("Dossier bios\\ : {}", bios_folder.display())).monospace().size(11.0).color(TEXT_MUTED));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -3913,7 +4103,7 @@ impl RevolationNativeApp {
                     }
                     if !crate::platform::TOUCH_FIRST && ui
                         .add(
-                            egui::Button::new("Ouvrir le dossier")
+                            egui::Button::new(if is_switch { "Ouvrir dossier clés" } else { "Ouvrir le dossier" })
                                 .fill(BG_CARD2)
                                 .rounding(Rounding::same(10.0))
                                 .min_size(Vec2::new(145.0, 34.0)),
@@ -3922,6 +4112,33 @@ impl RevolationNativeApp {
                     {
                         self.bgm.play_press();
                         crate::platform::open_folder(&base_dir);
+                    }
+                    if !crate::platform::TOUCH_FIRST && ui
+                        .add(
+                            egui::Button::new("Ouvrir bios\\")
+                                .fill(BG_CARD2)
+                                .rounding(Rounding::same(10.0))
+                                .min_size(Vec2::new(115.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.bgm.play_press();
+                        crate::platform::open_folder(&bios_folder);
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    if is_switch && ui
+                        .add(
+                            egui::Button::new("Dossier Firmware (.nca)")
+                                .fill(BG_CARD2)
+                                .rounding(Rounding::same(10.0))
+                                .min_size(Vec2::new(165.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.bgm.play_press();
+                        let fw_dir = crate::eglantine::backup_params_dir().join("nand/system/Contents/registered");
+                        let _ = fs::create_dir_all(&fw_dir);
+                        crate::platform::open_folder(&fw_dir);
                     }
                 });
             });
@@ -4388,6 +4605,8 @@ impl RevolationNativeApp {
         let title = format!("REVOLATION - Importer fichier(s) BIOS / Firmware ({})", cat.name());
         let exts: &[&str] = if cat == ConsoleCategory::Nintendo3ds {
             &["*"]
+        } else if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
+            &["keys", "txt", "zip", "nca"]
         } else {
             &["bin", "rom", "bios", "img", "elf", "dat", "nvram", "mec", "nvm", "pup", "txt"]
         };
@@ -4395,6 +4614,36 @@ impl RevolationNativeApp {
     }
 
     fn import_bios_multi(&mut self, cat: ConsoleCategory, files: &[PathBuf]) {
+        if matches!(cat, ConsoleCategory::Switch | ConsoleCategory::Switch2) {
+            #[cfg(not(target_os = "android"))]
+            {
+                let mut ok_count = 0usize;
+                for src in files {
+                    let fname = src.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                    if matches!(ext.as_str(), "zip" | "nca") {
+                        match crate::eglantine::import_firmware(src) {
+                            Ok(n) => {
+                                ok_count += n;
+                                self.toast(format!("Firmware Switch importé ({n} fichier(s) .nca)."), ACCENT_OK);
+                            }
+                            Err(e) => self.toast(e, ACCENT_RED),
+                        }
+                    } else {
+                        let target = if fname.contains("title") { "title.keys" } else { "prod.keys" };
+                        match crate::eglantine::import_key_file(src, target) {
+                            Ok(()) => ok_count += 1,
+                            Err(e) => self.toast(e, ACCENT_RED),
+                        }
+                    }
+                }
+                crate::eglantine::sync_system_files();
+                if ok_count > 0 {
+                    self.toast(format!("{ok_count} fichier(s) Switch importé(s) !"), ACCENT_OK);
+                }
+                return;
+            }
+        }
         if cat == ConsoleCategory::Nintendo3ds {
             let mut ok_count = 0usize;
             let mut cia_queue = Vec::new();
@@ -6158,7 +6407,7 @@ impl RevolationNativeApp {
                 p.text(
                     Pos2::new(center.x, line_y + 14.0),
                     egui::Align2::CENTER_TOP,
-                    "22 CONSOLES  ·  NINTENDO · SEGA · SONY · MICROSOFT",
+                    "28 CONSOLES  ·  NINTENDO · SEGA · SONY · MICROSOFT",
                     FontId::proportional(11.5),
                     Color32::from_rgba_unmultiplied(185, 200, 232, (text_ease * master_a * 220.0) as u8),
                 );
@@ -6315,6 +6564,7 @@ impl eframe::App for RevolationNativeApp {
         self.handle_gamepad_ui_nav(ctx);
         self.poll_installer(ctx);
         self.poll_eglantine_update(ctx);
+        self.poll_app_update(ctx);
 
         // Recuperer le Connect Token officiel apres login RetroAchievements (`r=login2`)
         if let Some((user, token)) = self.achievements.take_pending_login_token() {
@@ -6420,6 +6670,8 @@ impl eframe::App for RevolationNativeApp {
         } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.remapping.take().is_some() {
                 // Remappage manette abandonné : on reste dans le menu.
+            } else if self.update_modal_open {
+                self.update_modal_open = false;
             } else if self.about_open {
                 self.about_open = false;
             } else if self.settings_open {
@@ -6479,6 +6731,7 @@ impl eframe::App for RevolationNativeApp {
         self.render_right_drawer(ctx);
         self.render_settings_drawer(ctx);
         self.render_about(ctx);
+        self.render_update_modal(ctx);
         self.paint_pad_ring(ctx);
         self.render_overlays(ctx);
         self.render_game_launch_intro(ctx);
