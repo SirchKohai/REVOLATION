@@ -1,0 +1,18 @@
+[package]
+name = "revolation_moteur"
+version = "0.7.1"
+edition = "2021"
+description = "Moteur REVOLATION : Game Boy, Game Boy Color, NES, Master System et Game Gear, écrit en Rust pur"
+
+[workspace]
+
+[lib]
+name = "revolation_libretro"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

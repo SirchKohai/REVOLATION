@@ -1,0 +1,64 @@
+name: "Rapport de bug (Bêta-Test)"
+description: "Signaler un crash, un souci d'affichage, de manette ou de son pendant la bêta."
+title: "[Bug] "
+labels: ["bug", "beta-test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci de participer à la bêta de **REVOLATION** ! Merci de ne **jamais** joindre de ROM, BIOS ou clé privée.
+  - type: input
+    id: version
+    attributes:
+      label: Version de REVOLATION
+      description: Ex. Ver 2.0.0.1 (Bêta Windows x64)
+      value: "Ver 2.0.0.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console concernée
+      options:
+        - Game Boy / Color / Advance
+        - NES / SNES / Nintendo 64
+        - GameCube / Wii
+        - Nintendo DS / Nintendo 3DS
+        - Nintendo Switch / Switch 2
+        - SEGA (SMS / GG / Mega Drive / CD / 32X / Saturn / Dreamcast)
+        - PlayStation / PS2 / PSP / PS Vita
+        - PlayStation 3 / PlayStation 4
+        - Xbox / Xbox 360
+        - Interface / Thèmes / Audio / Autre
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Jeu ou écran concerné
+      placeholder: Ex. Super Smash Bros. Melee / Menu principal
+  - type: input
+    id: specs
+    attributes:
+      label: Configuration PC (GPU / Écran Hz / OS)
+      placeholder: Ex. Windows 11, RTX 3070 Ti, Écran 180 Hz, Manette DualSense
+  - type: dropdown
+    id: lossless
+    attributes:
+      label: Lossless Scaling actif ?
+      options:
+        - Désactivé / Non installé
+        - Activé (x2)
+        - Activé (x3)
+  - type: textarea
+    id: description
+    attributes:
+      label: Description précise du bug et étapes pour le reproduire
+      placeholder: Décris ce qui s'est passé et comment reproduire le souci.
+    validations:
+      required: true
+  - type: textarea
+    id: crashlog
+    attributes:
+      label: Contenu de Parametres/plantage.txt (si présent)
+      render: text

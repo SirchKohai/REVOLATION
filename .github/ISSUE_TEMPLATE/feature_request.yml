@@ -1,0 +1,16 @@
+name: "Suggestion / Amélioration"
+description: "Proposer une nouvelle fonctionnalité, une option graphique ou une idée pour REVOLATION."
+title: "[Idée] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Quelle amélioration aimerais-tu voir dans REVOLATION ?
+      placeholder: Décris ton idée et en quoi elle améliorerait l'expérience.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Console ou contexte concerné (facultatif)
